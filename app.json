@@ -57,7 +57,7 @@
       ]
     },
     "web": {
-      "output": "static",
+      "output": "single",
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
@@ -113,10 +113,17 @@
           "web": false
         }
       },
+      "expoPublicDevOtp": "",
+      "deliveryMapProvider": "google-maps",
+      "googleMapsConfigured": false,
+      "googleMapsAndroidConfigured": false,
+      "cashfreeCheckoutMode": "native-with-webview-fallback",
+      "cashfreeEnvironment": "sandbox",
+      "realPaymentsEnabled": false,
       "eas": {
-        "projectId": "96b12007-8bec-47a1-b63e-1ba6605cdfad"
+        "projectId": "9b92b50e-3448-4094-a352-cdea023dd853"
       }
     },
-    "owner": "nadim123456"
+    "owner": "nadeem1234"
   }
 }
