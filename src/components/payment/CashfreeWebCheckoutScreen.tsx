@@ -1,27 +1,36 @@
 import { Redirect, router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
-  Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { WebView, type WebViewNavigation } from 'react-native-webview';
-import { useEffect } from 'react';
+import WebView, { type WebViewMessageEvent, type WebViewNavigation } from 'react-native-webview';
 
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
-import { CASHFREE_ENV, CASHFREE_IS_SANDBOX } from '@/constants/cashfree';
+import {
+  CASHFREE_ENV,
+  CASHFREE_IS_SANDBOX,
+  LIVE_CASHFREE_CHECKOUT_BLOCKED,
+  LIVE_PAYMENT_BLOCKED_MESSAGE,
+} from '@/constants/cashfree';
 import { colors, fonts, homeLayout, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
 import { canUseDevelopmentHome } from '@/services/devOtp';
 import {
   buildCashfreeSessionCheckoutHtml,
+  CASHFREE_SUCCESS_WATCH_JS,
+  isCashfreeFailureNavigation,
+  isCashfreeSuccessNavigation,
   shouldVerifyAfterCashfreeNavigation,
 } from '@/utils/cashfreeCheckoutHtml';
+
+/** Let the user briefly see Cashfree’s success UI, then hand off to the app. */
+const SUCCESS_HANDOFF_MS = 3000;
 
 function firstParam(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
@@ -44,7 +53,10 @@ export function CashfreeWebCheckoutScreen() {
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [handoffLabel, setHandoffLabel] = useState<string | null>(null);
   const finished = useRef(false);
+  const handoffTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const webRef = useRef<WebView>(null);
 
   const html = useMemo(() => {
     if (!paymentSessionId) {
@@ -53,41 +65,121 @@ export function CashfreeWebCheckoutScreen() {
     return buildCashfreeSessionCheckoutHtml(paymentSessionId, CASHFREE_ENV);
   }, [paymentSessionId]);
 
-  const goVerify = useCallback(() => {
-    if (finished.current || !orderId) {
-      return;
-    }
-    finished.current = true;
-    router.replace({
-      pathname: '/payment-pending',
-      params: {
-        orderId,
-        amount,
-        currency,
-        auto: '1',
-      },
-    });
-  }, [amount, currency, orderId]);
+  useEffect(() => {
+    return () => {
+      if (handoffTimer.current) {
+        clearTimeout(handoffTimer.current);
+      }
+    };
+  }, []);
+
+  const goConfirm = useCallback(
+    (options?: { delayMs?: number; label?: string }) => {
+      if (finished.current || !orderId) {
+        return;
+      }
+      finished.current = true;
+      const delay = options?.delayMs ?? 0;
+      const label = options?.label ?? 'Taking you to Mayapur Bazaar…';
+      if (delay <= 0) {
+        setHandoffLabel(label);
+        router.replace({
+          pathname: '/payment-pending',
+          params: {
+            orderId,
+            amount,
+            currency,
+            auto: '1',
+          },
+        });
+        return;
+      }
+      setHandoffLabel(label);
+      handoffTimer.current = setTimeout(() => {
+        router.replace({
+          pathname: '/payment-pending',
+          params: {
+            orderId,
+            amount,
+            currency,
+            auto: '1',
+          },
+        });
+      }, delay);
+    },
+    [amount, currency, orderId],
+  );
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      goVerify();
+      goConfirm({ delayMs: 0, label: 'Confirming payment…' });
       return true;
     });
     return () => sub.remove();
-  }, [goVerify]);
+  }, [goConfirm]);
+
+  const handleReturnUrl = useCallback(
+    (url: string) => {
+      if (finished.current) {
+        return;
+      }
+      if (isCashfreeSuccessNavigation(url)) {
+        goConfirm({
+          delayMs: SUCCESS_HANDOFF_MS,
+          label: 'Payment received · opening Mayapur Bazaar…',
+        });
+        return;
+      }
+      if (isCashfreeFailureNavigation(url) || shouldVerifyAfterCashfreeNavigation(url)) {
+        goConfirm({ delayMs: 0, label: 'Confirming payment…' });
+      }
+    },
+    [goConfirm],
+  );
 
   const onNav = useCallback(
     (nav: WebViewNavigation) => {
-      if (shouldVerifyAfterCashfreeNavigation(nav.url)) {
-        goVerify();
+      handleReturnUrl(nav.url);
+    },
+    [handleReturnUrl],
+  );
+
+  const onMessage = useCallback(
+    (event: WebViewMessageEvent) => {
+      if (finished.current) {
+        return;
+      }
+      try {
+        const raw = event.nativeEvent.data;
+        const parsed = JSON.parse(raw) as { type?: string };
+        if (parsed?.type === 'cashfree-success') {
+          goConfirm({
+            delayMs: SUCCESS_HANDOFF_MS,
+            label: 'Payment received · opening Mayapur Bazaar…',
+          });
+        }
+      } catch {
+        // Ignore non-JSON bridge messages.
       }
     },
-    [goVerify],
+    [goConfirm],
   );
 
   if (hydrated && !session && !canUseDevelopmentHome(devSession)) {
     return <Redirect href="/login" />;
+  }
+
+  if (LIVE_CASHFREE_CHECKOUT_BLOCKED) {
+    return (
+      <View style={styles.screen}>
+        <AppScreenHeader title="Secure Payment" fallbackHref="/payment" />
+        <View style={styles.empty}>
+          <Text style={styles.emptyTitle}>Online payments paused</Text>
+          <Text style={styles.emptyBody}>{LIVE_PAYMENT_BLOCKED_MESSAGE}</Text>
+          <PrimaryButton label="Back to Payment" showArrow={false} onPress={() => router.replace('/payment')} />
+        </View>
+      </View>
+    );
   }
 
   if (!orderId || !paymentSessionId || !html) {
@@ -103,39 +195,58 @@ export function CashfreeWebCheckoutScreen() {
     );
   }
 
+  const confirming = Boolean(handoffLabel);
+
   return (
     <View style={styles.screen}>
       <AppScreenHeader title="Secure Payment" fallbackHref="/payment" />
       <View style={styles.webWrap}>
-        {loading ? (
+        {loading && !confirming ? (
           <View style={styles.loading}>
             <ActivityIndicator color={colors.primaryInk} />
-            <Text style={styles.loadingText}>Loading Cashfree…</Text>
+            <Text style={styles.loadingText}>Opening secure checkout…</Text>
           </View>
         ) : null}
-        {loadError ? (
+        {confirming ? (
+          <View style={[styles.loading, styles.confirmOverlay]} pointerEvents="none">
+            <ActivityIndicator color={colors.primaryInk} size="large" />
+            <Text style={styles.confirmTitle}>{handoffLabel}</Text>
+            <Text style={styles.loadingText}>App confirmation opens next</Text>
+          </View>
+        ) : null}
+        {loadError && !confirming ? (
           <View style={styles.errorBox}>
             <Text style={styles.errorTitle}>Could not open checkout</Text>
             <Text style={styles.errorBody}>{loadError}</Text>
-            <PrimaryButton label="Check Payment Status" showArrow={false} onPress={goVerify} />
+            <PrimaryButton
+              label="Confirm payment status"
+              showArrow={false}
+              onPress={() => goConfirm({ delayMs: 0, label: 'Confirming payment…' })}
+            />
           </View>
         ) : (
           <WebView
+            ref={webRef}
             originWhitelist={['*']}
             source={{
               html,
               baseUrl: CASHFREE_IS_SANDBOX ? 'https://sandbox.cashfree.com' : 'https://api.cashfree.com',
             }}
             onLoadStart={() => setLoading(true)}
-            onLoadEnd={() => setLoading(false)}
+            onLoadEnd={() => {
+              setLoading(false);
+              webRef.current?.injectJavaScript(CASHFREE_SUCCESS_WATCH_JS);
+            }}
             onNavigationStateChange={onNav}
+            onMessage={onMessage}
+            injectedJavaScript={CASHFREE_SUCCESS_WATCH_JS}
             onError={() => {
               setLoading(false);
-              setLoadError('Cashfree checkout failed to load. You can still check payment status.');
+              setLoadError('Cashfree checkout failed to load.');
             }}
             onHttpError={() => {
               setLoading(false);
-              setLoadError('Cashfree checkout returned an error. Check payment status to continue safely.');
+              setLoadError('Cashfree checkout returned an error.');
             }}
             startInLoadingState
             javaScriptEnabled
@@ -145,29 +256,13 @@ export function CashfreeWebCheckoutScreen() {
           />
         )}
       </View>
-      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-        <Text style={styles.footerHint}>
-          After paying, tap below. We only confirm success after server verification.
-        </Text>
-        <PrimaryButton label="I completed payment · Check status" showArrow={false} onPress={goVerify} />
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            router.replace({
-              pathname: '/payment-failure',
-              params: {
-                orderId,
-                amount,
-                currency,
-                reason: 'cancelled',
-                message: 'Payment was closed before verification. You can retry from checkout.',
-              },
-            });
-          }}
-          style={({ pressed }) => [styles.cancelBtn, pressed && styles.pressed]}>
-          <Text style={styles.cancelLabel}>Cancel and go back</Text>
-        </Pressable>
-      </View>
+      {!confirming && !loadError ? (
+        <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+          <Text style={styles.footerHint}>
+            After Cashfree shows success, we’ll open Mayapur Bazaar confirmation in a few seconds.
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -186,22 +281,33 @@ const styles = StyleSheet.create({
     backgroundColor: colors.white,
   },
   loading: {
-    ...StyleSheet.absoluteFill,
+    ...StyleSheet.absoluteFillObject,
     zIndex: 2,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
     backgroundColor: colors.warmBackground,
+    paddingHorizontal: homeLayout.gutter,
+  },
+  confirmOverlay: {
+    backgroundColor: 'rgba(255,249,236,0.92)',
+  },
+  confirmTitle: {
+    fontFamily: fonts.bold,
+    fontSize: 18,
+    lineHeight: 24,
+    color: colors.text,
+    textAlign: 'center',
   },
   loadingText: {
     fontFamily: fonts.medium,
     fontSize: 13,
     color: colors.textSecondary,
+    textAlign: 'center',
   },
   footer: {
     paddingHorizontal: homeLayout.gutter,
-    paddingTop: 10,
-    gap: 10,
+    paddingTop: 12,
     backgroundColor: colors.white,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
@@ -212,15 +318,6 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     color: colors.textSecondary,
     textAlign: 'center',
-  },
-  cancelBtn: {
-    alignItems: 'center',
-    paddingVertical: 8,
-  },
-  cancelLabel: {
-    fontFamily: fonts.semibold,
-    fontSize: 14,
-    color: colors.primaryInk,
   },
   empty: {
     flex: 1,
@@ -255,8 +352,5 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.text,
     marginBottom: 8,
-  },
-  pressed: {
-    opacity: 0.8,
   },
 });

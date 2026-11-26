@@ -9,8 +9,9 @@ export const locationRoutes = {
   addressForm: '/address-form' as Href,
 };
 
+/** Delivery pick always uses the unified Select Delivery Location screen. */
 export function addressesSelectHref(): Href {
-  return { pathname: '/addresses', params: { mode: 'select' } };
+  return locationRoutes.search;
 }
 
 export function addressFormSelectHref(): Href {

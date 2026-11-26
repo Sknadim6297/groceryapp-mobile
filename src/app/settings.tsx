@@ -17,6 +17,7 @@ import { AccountScreenShell } from '@/components/account/AccountScreenShell';
 import { AccountSectionCard } from '@/components/account/AccountSectionCard';
 import { DemoBanner } from '@/components/preview/DemoBanner';
 import { useToast } from '@/components/ui/AppToast';
+import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, radii, space } from '@/constants/theme';
 import { useAuthFlow } from '@/context/AuthFlowContext';
 import { useAuthSession } from '@/context/AuthSessionContext';
@@ -113,7 +114,9 @@ export default function SettingsScreen() {
 
   return (
     <AccountScreenShell title="Settings" fallbackHref={profileRoutes.profile}>
-      <DemoBanner message="Preferences save on this device only. They do not send push alerts or sync to a server." />
+      {UI_PREVIEW_MODE ? (
+        <DemoBanner message="Preferences save on this device only. They do not send push alerts or sync to a server." />
+      ) : null}
 
       <Text style={styles.sectionLabel}>Account</Text>
       <AccountSectionCard>
@@ -130,27 +133,20 @@ export default function SettingsScreen() {
           subtitle="Delivery locations"
           onPress={() => router.push(profileRoutes.addresses)}
         />
-        <View style={styles.divider} />
-        <AccountActionRow
-          icon="card"
-          title="Payment Methods"
-          subtitle="Saved payment preferences"
-          onPress={() => router.push(profileRoutes.myPayment)}
-        />
       </AccountSectionCard>
 
       <Text style={styles.sectionLabel}>Preferences</Text>
       <AccountSectionCard>
         <PrefSwitch
           title="Order alerts"
-          subtitle="Preference only — no push delivery yet"
+          subtitle="Saved on this device only"
           value={prefs.orderAlerts}
           onChange={(orderAlerts) => void persist({ ...prefs, orderAlerts })}
         />
         <View style={styles.divider} />
         <PrefSwitch
           title="Offer notifications"
-          subtitle="Preference only — no offer pushes yet"
+          subtitle="Saved on this device only"
           value={prefs.offerAlerts}
           onChange={(offerAlerts) => void persist({ ...prefs, offerAlerts })}
         />
@@ -168,8 +164,8 @@ export default function SettingsScreen() {
         <AccountActionRow
           icon="headset"
           title="Help & Support"
-          subtitle="FAQs and complaints"
-          onPress={() => router.push(accountRoutes.complaints)}
+          subtitle="FAQs, chat, and complaints"
+          onPress={() => router.push(profileRoutes.help)}
         />
         <View style={styles.divider} />
         <AccountActionRow

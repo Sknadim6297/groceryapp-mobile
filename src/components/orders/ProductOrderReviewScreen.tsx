@@ -20,7 +20,7 @@ import { ProductStarRating } from '@/components/product/ProductStarRating';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { useToast } from '@/components/ui/AppToast';
-import { PlaceholderScreen } from '@/components/ui/PlaceholderScreen';
+import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
@@ -86,10 +86,17 @@ export function ProductOrderReviewScreen() {
   const [error, setError] = useState<string | null>(null);
 
   const authorName = profile?.name?.trim() || session?.name?.trim() || 'You';
+  const canEdit = UI_PREVIEW_MODE && !alreadySubmitted && hydrated;
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      if (!UI_PREVIEW_MODE) {
+        if (!cancelled) {
+          setHydrated(true);
+        }
+        return;
+      }
       if (Platform.OS !== 'web') {
         await activateDeviceOrderProductReviewStore();
       }
@@ -106,6 +113,10 @@ export function ProductOrderReviewScreen() {
   }, [orderId]);
 
   const pickPhotos = useCallback(async () => {
+    if (!UI_PREVIEW_MODE) {
+      showToast('info', 'Product review photos await backend integration.');
+      return;
+    }
     if (alreadySubmitted) {
       return;
     }
@@ -133,6 +144,10 @@ export function ProductOrderReviewScreen() {
   }, [alreadySubmitted, photoUris.length, showToast]);
 
   const submit = useCallback(async () => {
+    if (!UI_PREVIEW_MODE) {
+      showToast('info', 'Product review sync API is pending backend integration.');
+      return;
+    }
     if (submitting || alreadySubmitted) {
       return;
     }
@@ -195,18 +210,8 @@ export function ProductOrderReviewScreen() {
     submitting,
   ]);
 
-  if (!UI_PREVIEW_MODE && !order) {
-    return (
-      <PlaceholderScreen
-        title="Product Review"
-        message="Product reviews after delivery need a connected order history."
-        withHeader
-      />
-    );
-  }
-
   return (
-    <View style={styles.screen}>
+    <View style={styles.screen} testID="product-review-screen">
       <AppScreenHeader
         title="Product Review"
         fallbackHref={orderId ? { pathname: '/order/[id]', params: { id: orderId } } : '/orders'}
@@ -221,6 +226,15 @@ export function ProductOrderReviewScreen() {
           contentContainerStyle={[styles.content, { width: contentWidth, paddingBottom: 20 }]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}>
+          {!UI_PREVIEW_MODE ? (
+            <BackendStatusBanner
+              title="Order Product Reviews Pending"
+              badgeLabel="Coming Soon"
+              icon="star"
+              message="A verified order review submission API is not published yet. Submission is disabled until backend support is connected."
+            />
+          ) : null}
+
           <View style={styles.card}>
             <Text style={styles.sectionTitle}>How is your product?</Text>
 
@@ -228,7 +242,9 @@ export function ProductOrderReviewScreen() {
               <Text style={styles.empty}>
                 {order
                   ? 'No matching catalogue products were found for this order.'
-                  : 'Order not found in this session.'}
+                  : orderId
+                    ? `Order #${orderId} items will display here when fetched from order details.`
+                    : 'Open this screen from a delivered order to review its products.'}
               </Text>
             ) : (
               lines.map((line, index) => {
@@ -274,7 +290,7 @@ export function ProductOrderReviewScreen() {
               <ProductStarRating
                 rating={rating}
                 size={34}
-                interactive={!alreadySubmitted}
+                interactive={canEdit}
                 onChange={(value) => {
                   setRating(value);
                   setError(null);
@@ -288,23 +304,24 @@ export function ProductOrderReviewScreen() {
             <TextInput
               value={body}
               onChangeText={setBody}
-              editable={!alreadySubmitted && hydrated}
-              placeholder="Type your message"
+              editable={canEdit}
+              placeholder={UI_PREVIEW_MODE ? 'Type your message' : 'Review submission unavailable (backend pending)'}
               placeholderTextColor={colors.textSecondary}
               multiline
-              style={[styles.input, alreadySubmitted && styles.inputDisabled]}
+              style={[styles.input, !canEdit && styles.inputDisabled]}
               accessibilityLabel="Product review message"
             />
 
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Add photo"
-              disabled={alreadySubmitted}
+              accessibilityState={{ disabled: !canEdit }}
+              disabled={!canEdit}
               onPress={() => void pickPhotos()}
               style={({ pressed }) => [
                 styles.photoBtn,
-                alreadySubmitted && styles.photoBtnDisabled,
-                pressed && !alreadySubmitted && styles.pressed,
+                !canEdit && styles.photoBtnDisabled,
+                pressed && canEdit && styles.pressed,
               ]}>
               <AppIcon name="image" color={colors.primaryInk} size={18} />
               <Text style={styles.photoBtnLabel}>Add Photo</Text>
@@ -315,7 +332,7 @@ export function ProductOrderReviewScreen() {
                 {photoUris.map((uri) => (
                   <View key={uri} style={styles.preview}>
                     <Image source={{ uri }} style={styles.previewImage} contentFit="cover" />
-                    {!alreadySubmitted ? (
+                    {canEdit ? (
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel="Remove photo"
@@ -352,10 +369,10 @@ export function ProductOrderReviewScreen() {
             />
           ) : (
             <PrimaryButton
-              label="Submit Review"
+              label={UI_PREVIEW_MODE ? 'Submit Review' : 'Submit Unavailable (Backend Pending)'}
               showArrow={false}
               loading={submitting || !hydrated}
-              disabled={!hydrated || lines.length === 0 || !orderId}
+              disabled={!UI_PREVIEW_MODE || !hydrated || lines.length === 0 || !orderId}
               onPress={() => void submit()}
               accessibilityLabel="Submit product review"
             />
@@ -476,7 +493,7 @@ const styles = StyleSheet.create({
     textAlignVertical: 'top',
   },
   inputDisabled: {
-    opacity: 0.85,
+    opacity: 0.6,
   },
   photoBtn: {
     minHeight: 44,
@@ -490,7 +507,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   photoBtnDisabled: {
-    opacity: 0.55,
+    opacity: 0.5,
   },
   photoBtnLabel: {
     fontFamily: fonts.semibold,

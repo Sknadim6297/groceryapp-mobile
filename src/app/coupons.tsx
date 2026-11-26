@@ -7,6 +7,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -17,9 +18,9 @@ import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { useToast } from '@/components/ui/AppToast';
-import { PlaceholderScreen } from '@/components/ui/PlaceholderScreen';
+import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
-import { colors, fonts, homeLayout } from '@/constants/theme';
+import { colors, fonts, homeLayout, radii } from '@/constants/theme';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
 import { DEMO_COUPONS, isCouponExpired } from '@/data/demoCoupons';
 import {
@@ -45,10 +46,19 @@ export default function CouponsScreen() {
   const [filter, setFilter] = useState<CouponFilter>('available');
   const [collectedIds, setCollectedIds] = useState<string[]>([]);
   const [selected, setSelected] = useState<DemoCoupon | null>(null);
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [promoStatus, setPromoStatus] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      if (!UI_PREVIEW_MODE) {
+        if (!cancelled) {
+          setCollectedIds([]);
+          setReady(true);
+        }
+        return;
+      }
       if (Platform.OS !== 'web') {
         await activateDeviceCouponCollectionStore();
       }
@@ -67,6 +77,9 @@ export default function CouponsScreen() {
   const collectedSet = useMemo(() => new Set(collectedIds), [collectedIds]);
 
   const visibleCoupons = useMemo(() => {
+    if (!UI_PREVIEW_MODE) {
+      return [];
+    }
     return DEMO_COUPONS.filter((coupon) => {
       const expired = isCouponExpired(coupon);
       const collected = collectedSet.has(coupon.id);
@@ -87,6 +100,9 @@ export default function CouponsScreen() {
 
   const handleCollect = useCallback(
     async (coupon: DemoCoupon) => {
+      if (!UI_PREVIEW_MODE) {
+        return;
+      }
       if (isCouponExpired(coupon)) {
         showToast('warning', 'Expired demo coupons cannot be collected.');
         return;
@@ -104,6 +120,9 @@ export default function CouponsScreen() {
 
   const handleApply = useCallback(
     (coupon: DemoCoupon) => {
+      if (!UI_PREVIEW_MODE) {
+        return;
+      }
       if (isCouponExpired(coupon) || !collectedSet.has(coupon.id)) {
         showToast('warning', 'Collect this demo coupon before applying it in preview.');
         return;
@@ -122,8 +141,26 @@ export default function CouponsScreen() {
     [collectedSet, couponId, setCouponId, showToast],
   );
 
-  if (!UI_PREVIEW_MODE) {
-    return <PlaceholderScreen title="Promocode" message="Coupons are not connected yet." withHeader />;
+  function checkPromoCode() {
+    const clean = promoCodeInput.trim().toUpperCase();
+    if (!clean) {
+      setPromoStatus('Enter a promo code to check.');
+      return;
+    }
+    if (!UI_PREVIEW_MODE) {
+      setPromoStatus(
+        `Promo validation API is not published yet. "${clean}" cannot be validated or applied to a live bill.`,
+      );
+      showToast('info', 'Promo validation backend integration is pending.');
+      return;
+    }
+    const matched = DEMO_COUPONS.find((entry) => entry.code.toUpperCase() === clean);
+    if (!matched) {
+      setPromoStatus(`No preview coupon matches "${clean}".`);
+      return;
+    }
+    setSelected(matched);
+    setPromoStatus(null);
   }
 
   if (!ready) {
@@ -152,8 +189,50 @@ export default function CouponsScreen() {
           { paddingBottom: 24 + insets.bottom },
           visibleCoupons.length === 0 ? styles.grow : null,
         ]}
+        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}>
-        <DemoBanner message="Demo / Preview promocodes — collect locally only. Nothing is redeemed on a live bill." />
+        {UI_PREVIEW_MODE ? (
+          <DemoBanner message="Demo / Preview promocodes — collect locally only. Nothing is redeemed on a live bill." />
+        ) : (
+          <BackendStatusBanner
+            title="Promocodes Backend Integration Pending"
+            badgeLabel="Coming Soon"
+            icon="ticket"
+            message="Live coupon listing, promo code validation, and server discount calculation require a backend promotions API. Checkout bills remain exact without unverified discounts."
+          />
+        )}
+
+        <View style={styles.entryCard}>
+          <Text style={styles.entryTitle}>Have a promo code?</Text>
+          <View style={styles.entryRow}>
+            <TextInput
+              value={promoCodeInput}
+              onChangeText={(next) => {
+                setPromoCodeInput(next);
+                setPromoStatus(null);
+              }}
+              placeholder="Enter promo code"
+              placeholderTextColor={colors.textSecondary}
+              autoCapitalize="characters"
+              autoCorrect={false}
+              style={styles.entryInput}
+              accessibilityLabel="Enter promo code"
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Check promo code"
+              onPress={checkPromoCode}
+              style={({ pressed }) => [styles.entryBtn, pressed && styles.pressed]}
+              testID="coupons-check-code">
+              <Text style={styles.entryBtnLabel}>Check</Text>
+            </Pressable>
+          </View>
+          {promoStatus ? (
+            <Text style={styles.entryStatus} accessibilityRole="text">
+              {promoStatus}
+            </Text>
+          ) : null}
+        </View>
 
         <View style={styles.filters} accessibilityRole="tablist">
           {FILTERS.map((item) => {
@@ -172,7 +251,7 @@ export default function CouponsScreen() {
           })}
         </View>
 
-        {couponId ? (
+        {UI_PREVIEW_MODE && couponId ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Remove preview coupon"
@@ -189,19 +268,32 @@ export default function CouponsScreen() {
           <View style={styles.empty} testID="coupons-empty">
             <AppIcon name="ticket" color={colors.textSecondary} size={36} />
             <Text style={styles.emptyTitle}>
-              {filter === 'collected'
-                ? 'No collected coupons'
-                : filter === 'expired'
-                  ? 'No expired coupons'
-                  : 'No available coupons'}
+              {!UI_PREVIEW_MODE
+                ? 'No live promocodes available'
+                : filter === 'collected'
+                  ? 'No collected coupons'
+                  : filter === 'expired'
+                    ? 'No expired coupons'
+                    : 'No available coupons'}
             </Text>
             <Text style={styles.emptyBody}>
-              {filter === 'collected'
-                ? 'Tap Collect on an available demo offer to save it locally.'
-                : filter === 'expired'
-                  ? 'Expired demo offers appear here and cannot be redeemed.'
-                  : 'All available demo offers are collected — check the Collected tab.'}
+              {!UI_PREVIEW_MODE
+                ? 'Active offers and redeemable promo codes will appear here once the backend promotions service is published.'
+                : filter === 'collected'
+                  ? 'Tap Collect on an available demo offer to save it locally.'
+                  : filter === 'expired'
+                    ? 'Expired demo offers appear here and cannot be redeemed.'
+                    : 'All available demo offers are collected — check the Collected tab.'}
             </Text>
+            {!UI_PREVIEW_MODE ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Browse Shop"
+                onPress={() => router.push('/shop')}
+                style={({ pressed }) => [styles.shopBtn, pressed && styles.pressed]}>
+                <Text style={styles.shopBtnLabel}>Browse Shop</Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : (
           visibleCoupons.map((coupon) => {
@@ -275,6 +367,56 @@ const styles = StyleSheet.create({
   grow: {
     flexGrow: 1,
   },
+  entryCard: {
+    backgroundColor: colors.white,
+    borderRadius: radii.md,
+    padding: 14,
+    gap: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  entryTitle: {
+    fontFamily: fonts.bold,
+    fontSize: 14,
+    color: colors.text,
+  },
+  entryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  entryInput: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 44,
+    borderRadius: radii.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    backgroundColor: colors.softBackground,
+    paddingHorizontal: 12,
+    fontFamily: fonts.semibold,
+    fontSize: 14,
+    color: colors.text,
+  },
+  entryBtn: {
+    minHeight: 44,
+    paddingHorizontal: 16,
+    borderRadius: radii.sm,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  entryBtnLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    color: colors.text,
+  },
+  entryStatus: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.primaryInk,
+  },
   filters: {
     flexDirection: 'row',
     gap: 8,
@@ -315,7 +457,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 24,
-    paddingVertical: 48,
+    paddingVertical: 40,
     gap: 8,
   },
   emptyTitle: {
@@ -330,5 +472,22 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     color: colors.textSecondary,
     textAlign: 'center',
+  },
+  shopBtn: {
+    marginTop: 6,
+    minHeight: 44,
+    paddingHorizontal: 20,
+    borderRadius: radii.pill,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shopBtnLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 14,
+    color: colors.text,
+  },
+  pressed: {
+    opacity: 0.8,
   },
 });

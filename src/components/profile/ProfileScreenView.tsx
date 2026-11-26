@@ -1,4 +1,3 @@
-import Constants from "expo-constants";
 import { Redirect, router, useIsFocused } from "expo-router";
 import { useState } from "react";
 import {
@@ -23,12 +22,10 @@ import { useDeliveryLocation } from "@/context/DeliveryLocationContext";
 import { useProfileDraft } from "@/context/ProfileDraftContext";
 import { useRememberedCustomer } from "@/context/RememberedCustomerContext";
 import { useSavedAddresses } from "@/context/SavedAddressesContext";
-import { readPastOrders } from "@/data/pastOrders";
 import { accountRoutes } from "@/navigation/accountRoutes";
 import { profileRoutes } from "@/navigation/profileRoutes";
 import { canUseDevelopmentHome, clearDevTestSession, isDevOtpEnabled } from "@/services/devOtp";
 import { activeLoginForDisplay, displayCustomer } from "@/services/rememberedCustomer";
-import type { CustomerOrder, OrderStatus } from "@/types/order";
 import { clearPreviewAccountState } from "@/utils/clearPreviewAccountState";
 import { clearSignedInSession } from "@/utils/customerSession";
 import {
@@ -36,35 +33,9 @@ import {
     registeredDisplayPhone,
 } from "@/utils/registeredIdentity";
 
-const statusLabel: Record<OrderStatus, string> = {
-  placed: "Placed",
-  confirmed: "Confirmed",
-  packing: "Packing",
-  picked_up: "Picked up",
-  out_for_delivery: "On the way",
-  delivered: "Delivered",
-  cancelled: "Cancelled",
-};
-
-function appVersion(): string {
-  const version = Constants.expoConfig?.version;
-  return typeof version === "string" && version.trim().length > 0
-    ? version.trim()
-    : "1.0.0";
-}
-
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean).slice(0, 2);
   return parts.map((part) => part.charAt(0).toUpperCase()).join("");
-}
-
-function orderSummary(order: CustomerOrder): string {
-  if (order.items.length === 0) {
-    return "Items were not included with this order.";
-  }
-  return order.items
-    .map((item) => `${item.name} x ${item.quantity}`)
-    .join(", ");
 }
 
 export function ProfileScreenView() {
@@ -78,10 +49,9 @@ export function ProfileScreenView() {
   const { clearDraft } = useProfileDraft();
   const { clearDelivery } = useDeliveryLocation();
   const { clearActiveBook } = useSavedAddresses();
-  const { clearActiveProfile } = useCustomerProfile();
+  const { profile, clearActiveProfile } = useCustomerProfile();
   const [menuOpen, setMenuOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
-  const orders = readPastOrders();
 
   if (!hydrated) {
     return (
@@ -104,8 +74,12 @@ export function ProfileScreenView() {
     account,
     remembered,
   );
-  const mobile = registeredDisplayPhone(identity);
-  const mark = initials(registeredDisplayName(identity));
+  const effectiveIdentity =
+    identity && profile?.name?.trim() && (!profile.mobile || profile.mobile === identity.mobile)
+      ? { ...identity, name: profile.name.trim() }
+      : identity;
+  const mobile = registeredDisplayPhone(effectiveIdentity);
+  const mark = initials(registeredDisplayName(effectiveIdentity));
 
   function goBack() {
     if (router.canGoBack()) {
@@ -157,7 +131,7 @@ export function ProfileScreenView() {
         </View>
         <View style={styles.identity}>
           <Text numberOfLines={1} style={styles.name}>
-            {registeredDisplayName(identity)}
+            {registeredDisplayName(effectiveIdentity)}
           </Text>
           <Text numberOfLines={1} style={styles.phone}>
             {mobile}
@@ -179,107 +153,88 @@ export function ProfileScreenView() {
 
       <ScrollView
         style={styles.scroll}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Math.max(insets.bottom, 12) + 96 },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         <View style={[styles.column, { maxWidth: homeLayout.maxWidth }]}>
           <OptionRow
             icon="pencil"
             title="My Account"
-            subtitle="View and edit your profile"
             onPress={() => router.push(profileRoutes.account)}
+          />
+          <OptionRow
+            icon="bag"
+            title="My Orders"
+            onPress={() => router.push("/orders")}
+          />
+          <OptionRow
+            icon="refresh"
+            title="Buy Again"
+            onPress={() => router.push("/buy-again")}
           />
           <OptionRow
             icon="stores"
             title="My Addresses"
-            subtitle="View, add and edit delivery addresses"
             onPress={() => router.push(profileRoutes.addresses)}
           />
           <OptionRow
             icon="heart"
             title="My Wishlist"
-            subtitle="Your saved favorites"
             onPress={() => router.push(profileRoutes.wishlist)}
           />
           <OptionRow
-            icon="wallet"
-            title="My Wallet"
-            subtitle="Balance and wallet activity"
-            onPress={() => router.push(accountRoutes.wallet)}
+            icon="ticket"
+            title="Promocodes & Coupons"
+            onPress={() => router.push('/coupons')}
           />
           <OptionRow
-            icon="users"
-            title="Invite Friends"
-            subtitle="Share MayapurBazaar"
-            onPress={() => router.push(accountRoutes.invite)}
+            icon="history"
+            title="Transactions"
+            onPress={() => router.push(accountRoutes.transactions)}
           />
           <OptionRow
             icon="returns"
             title="Returns & Refunds"
-            subtitle="Request returns for delivered orders"
             onPress={() => router.push(accountRoutes.returns)}
+          />
+          <OptionRow
+            icon="bell"
+            title="Notifications"
+            onPress={() => router.push('/notifications')}
+          />
+          <OptionRow
+            icon="chat"
+            title="Complaints"
+            onPress={() => router.push(accountRoutes.complaints)}
           />
           <OptionRow
             icon="headset"
             title="Help & Support"
-            subtitle="FAQs, chat, and complaints"
             onPress={() => router.push(profileRoutes.help)}
           />
           <OptionRow
             icon="settings"
             title="Settings"
-            subtitle="Alerts, legal, and account actions"
             onPress={() => router.push(accountRoutes.settings)}
           />
 
-          <Text accessibilityRole="header" style={styles.section}>
-            Past orders
-          </Text>
+          {/* Pushes logout to the visual bottom when the menu is short. */}
+          <View style={styles.bottomSpacer} />
 
-          {orders.kind === "ready"
-            ? orders.orders.map((order) => (
-                <OrderCard
-                  key={order.id}
-                  order={order}
-                  onPress={() =>
-                    router.push({
-                      pathname: "/order/[id]",
-                      params: { id: order.id },
-                    })
-                  }
-                />
-              ))
-            : null}
-          {orders.kind === "empty" ? (
-            <Notice title="No past orders" message={orders.message} />
-          ) : null}
-          {orders.kind === "error" ? (
-            <Notice title="Orders are unavailable" message={orders.message} />
-          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Logout"
+            onPress={() => setLogoutOpen(true)}
+            style={({ pressed }) => [styles.logout, pressed && styles.pressed]}
+          >
+            <Text style={styles.logoutLabel}>Logout</Text>
+            <AppIcon name="chevron" color={colors.text} size={22} />
+          </Pressable>
         </View>
       </ScrollView>
-
-      <View
-        style={[
-          styles.logoutDock,
-          {
-            paddingBottom: Math.max(insets.bottom, 14),
-            paddingLeft: 16 + insets.left,
-            paddingRight: 16 + insets.right,
-          },
-        ]}
-      >
-        <Text style={styles.version}>App version {appVersion()}</Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Logout"
-          onPress={() => setLogoutOpen(true)}
-          style={({ pressed }) => [styles.logout, pressed && styles.pressed]}
-        >
-          <Text style={styles.logoutLabel}>Logout</Text>
-          <AppIcon name="chevron" color={colors.text} size={22} />
-        </Pressable>
-      </View>
 
       <SideMenu visible={menuOpen} onClose={() => setMenuOpen(false)} />
       <LogoutSheet
@@ -294,87 +249,25 @@ export function ProfileScreenView() {
 function OptionRow({
   icon,
   title,
-  subtitle,
   onPress,
 }: {
   icon: AppIconName;
   title: string;
-  subtitle: string;
   onPress: () => void;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${title}. ${subtitle}`}
+      accessibilityLabel={title}
       onPress={onPress}
       style={({ pressed }) => [styles.option, pressed && styles.pressed]}
     >
-      <AppIcon name={icon} color={colors.text} size={24} />
-      <View style={styles.optionCopy}>
-        <Text numberOfLines={1} style={styles.optionTitle}>
-          {title}
-        </Text>
-        <Text numberOfLines={1} style={styles.optionSubtitle}>
-          {subtitle}
-        </Text>
-      </View>
-      <AppIcon name="chevron" color={colors.textSecondary} size={20} />
-    </Pressable>
-  );
-}
-
-function OrderCard({
-  order,
-  onPress,
-}: {
-  order: CustomerOrder;
-  onPress: () => void;
-}) {
-  const tone =
-    order.status === "cancelled"
-      ? "danger"
-      : order.status === "delivered"
-        ? "success"
-        : "progress";
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`Order ${order.id}, ${statusLabel[order.status]}`}
-      onPress={onPress}
-      style={({ pressed }) => [styles.order, pressed && styles.pressed]}
-    >
-      <View style={styles.orderTop}>
-        <View style={styles.orderCopy}>
-          <Text numberOfLines={1} style={styles.orderTitle}>
-            {order.addressTitle || `Order ${order.id}`}
-          </Text>
-          <Text numberOfLines={1} style={styles.orderMeta}>
-            {order.id}
-          </Text>
-        </View>
-        <View style={[styles.badge, badgeBackground[tone]]}>
-          <Text style={[styles.badgeText, badgeInk[tone]]}>
-            {statusLabel[order.status]}
-          </Text>
-        </View>
-      </View>
-      <Text numberOfLines={2} style={styles.summary}>
-        {orderSummary(order)}
+      <AppIcon name={icon} color={colors.text} size={22} />
+      <Text numberOfLines={1} style={styles.optionTitle}>
+        {title}
       </Text>
-      <Text style={styles.when}>{order.placedAtLabel}</Text>
+      <AppIcon name="chevron" color={colors.textSecondary} size={18} />
     </Pressable>
-  );
-}
-
-function Notice({ title, message }: { title: string; message: string }) {
-  return (
-    <View style={styles.notice}>
-      <AppIcon name="box" color={colors.primaryInk} size={24} />
-      <View style={styles.noticeCopy}>
-        <Text style={styles.noticeTitle}>{title}</Text>
-        <Text style={styles.noticeMessage}>{message}</Text>
-      </View>
-    </View>
   );
 }
 
@@ -442,18 +335,6 @@ function LogoutSheet({
   );
 }
 
-const badgeBackground = {
-  success: { backgroundColor: "#F0FDF4" },
-  danger: { backgroundColor: "#FEF2F2" },
-  progress: { backgroundColor: colors.softYellow },
-} as const;
-
-const badgeInk = {
-  success: { color: colors.success },
-  danger: { color: colors.danger },
-  progress: { color: colors.primaryInk },
-} as const;
-
 const styles = StyleSheet.create({
   centered: {
     alignItems: "center",
@@ -512,130 +393,41 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
+    flexGrow: 1,
     alignItems: "center",
-    paddingBottom: 12,
   },
   column: {
     width: "100%",
+    flexGrow: 1,
     paddingHorizontal: 16,
     paddingTop: 14,
     gap: 10,
   },
+  bottomSpacer: {
+    flexGrow: 1,
+    minHeight: 12,
+  },
   option: {
-    minHeight: 64,
-    borderRadius: 16,
+    minHeight: 52,
+    borderRadius: 14,
     backgroundColor: colors.white,
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
     paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  optionCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
+    paddingVertical: 12,
   },
   optionTitle: {
-    fontFamily: fonts.semibold,
-    fontSize: 15,
-    lineHeight: 20,
-    color: colors.text,
-  },
-  optionSubtitle: {
-    fontFamily: fonts.regular,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.textSecondary,
-  },
-  section: {
-    marginTop: 8,
-    fontFamily: fonts.bold,
-    fontSize: 18,
-    lineHeight: 24,
-    color: colors.text,
-  },
-  notice: {
-    borderRadius: 16,
-    backgroundColor: colors.white,
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 12,
-    padding: 14,
-  },
-  noticeCopy: {
-    flex: 1,
-    gap: 4,
-  },
-  noticeTitle: {
-    fontFamily: fonts.semibold,
-    fontSize: 15,
-    lineHeight: 20,
-    color: colors.text,
-  },
-  noticeMessage: {
-    fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.textSecondary,
-  },
-  order: {
-    borderRadius: 16,
-    backgroundColor: colors.white,
-    padding: 14,
-    gap: 8,
-  },
-  orderTop: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 8,
-  },
-  orderCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
-  },
-  orderTitle: {
-    fontFamily: fonts.bold,
+    fontFamily: fonts.semibold,
     fontSize: 15,
     lineHeight: 20,
     color: colors.text,
-  },
-  orderMeta: {
-    fontFamily: fonts.regular,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.textSecondary,
-  },
-  badge: {
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
-  badgeText: {
-    fontFamily: fonts.semibold,
-    fontSize: 11,
-    lineHeight: 14,
-  },
-  summary: {
-    fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.text,
-  },
-  when: {
-    fontFamily: fonts.regular,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.textSecondary,
-  },
-  logoutDock: {
-    gap: 8,
-    paddingTop: 8,
-    backgroundColor: colors.softBackground,
   },
   logout: {
     minHeight: 52,
+    marginTop: 4,
     borderRadius: 14,
     backgroundColor: colors.primary,
     flexDirection: "row",
@@ -649,13 +441,6 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     letterSpacing: 0.4,
     color: colors.text,
-  },
-  version: {
-    textAlign: "center",
-    fontFamily: fonts.regular,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.welcomeMuted,
   },
   pressed: {
     opacity: 0.78,

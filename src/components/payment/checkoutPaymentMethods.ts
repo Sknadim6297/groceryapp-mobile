@@ -23,15 +23,15 @@ export const CHECKOUT_PAYMENT_METHODS: readonly CheckoutPaymentMethod[] = [
   {
     id: 'cod',
     title: 'Cash on Delivery',
-    subtitle: 'Pay when your order arrives',
-    icon: 'bag',
+    subtitle: 'Pay cash or UPI when groceries arrive',
+    icon: 'box',
     canPlaceDemoOrder: true,
     usesCashfree: false,
   },
   {
     id: 'online',
-    title: 'Online Payment',
-    subtitle: 'UPI, cards, net banking via Cashfree',
+    title: 'Pay online',
+    subtitle: 'UPI, cards & net banking · secured by Cashfree',
     icon: 'card',
     canPlaceDemoOrder: false,
     usesCashfree: true,
@@ -43,10 +43,11 @@ const LEGACY_ONLINE_IDS = new Set(['upi', 'card', 'cashfree', 'online']);
 
 export function resolveCheckoutPaymentMethodId(
   raw: string | string[] | undefined | null,
+  fallback: CheckoutPaymentMethodId = 'cod',
 ): CheckoutPaymentMethodId {
   const value = Array.isArray(raw) ? raw[0] : raw;
   if (!value) {
-    return 'cod';
+    return fallback;
   }
   if (value === 'cod') {
     return 'cod';
@@ -57,7 +58,7 @@ export function resolveCheckoutPaymentMethodId(
   if ((checkoutPaymentMethodIds as readonly string[]).includes(value)) {
     return value as CheckoutPaymentMethodId;
   }
-  return 'cod';
+  return fallback;
 }
 
 export function getCheckoutPaymentMethod(id: CheckoutPaymentMethodId): CheckoutPaymentMethod {

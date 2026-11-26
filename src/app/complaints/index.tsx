@@ -6,7 +6,7 @@ import { AccountScreenShell } from '@/components/account/AccountScreenShell';
 import { AccountSectionCard } from '@/components/account/AccountSectionCard';
 import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppIcon } from '@/components/ui/AppIcon';
-import { PlaceholderScreen } from '@/components/ui/PlaceholderScreen';
+import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, radii, space } from '@/constants/theme';
 import { accountRoutes, complaintDetailsHref } from '@/navigation/accountRoutes';
@@ -28,6 +28,13 @@ export default function ComplaintsListScreen() {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      if (!UI_PREVIEW_MODE) {
+        if (!cancelled) {
+          setItems([]);
+          setHydrated(true);
+        }
+        return;
+      }
       if (Platform.OS !== 'web') {
         await activateDeviceComplaintStore();
       }
@@ -42,16 +49,6 @@ export default function ComplaintsListScreen() {
       cancelled = true;
     };
   }, []);
-
-  if (!UI_PREVIEW_MODE) {
-    return (
-      <PlaceholderScreen
-        title="Help & Support"
-        message="Complaints are not connected to a live ticketing API yet."
-        withHeader
-      />
-    );
-  }
 
   if (!hydrated) {
     return (
@@ -75,7 +72,16 @@ export default function ComplaintsListScreen() {
           <Text style={styles.primaryLabel}>Raise a Complaint</Text>
         </Pressable>
       }>
-      <DemoBanner message="Demo complaints stay on this device — ticket IDs are local, not from a support backend." />
+      {UI_PREVIEW_MODE ? (
+        <DemoBanner message="Demo complaints stay on this device — ticket IDs are local, not from a support backend." />
+      ) : (
+        <BackendStatusBanner
+          title="Complaints Backend Integration Pending"
+          badgeLabel="Coming Soon"
+          icon="chat"
+          message="A live support ticketing API is not published yet. You can inspect the complaint workflow UI and FAQs, while live ticket submissions remain disabled."
+        />
+      )}
 
       <View style={styles.hero}>
         <View style={styles.heroIcon}>
@@ -83,7 +89,9 @@ export default function ComplaintsListScreen() {
         </View>
         <Text style={styles.heroTitle}>We’re here to help</Text>
         <Text style={styles.heroBody}>
-          Browse FAQs, chat in preview, or file a local complaint record when something goes wrong with an order.
+          {UI_PREVIEW_MODE
+            ? 'Browse FAQs, chat in preview, or file a local complaint record when something goes wrong with an order.'
+            : 'Browse Help Center FAQs, preview Support Chat, or review the complaint workflow.'}
         </Text>
       </View>
 
@@ -99,20 +107,26 @@ export default function ComplaintsListScreen() {
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Open live chat preview"
+          accessibilityLabel={UI_PREVIEW_MODE ? 'Open live chat preview' : 'Open support chat'}
           onPress={() => router.push('/support/chat')}
           style={({ pressed }) => [styles.quick, pressed && styles.pressed]}>
           <AppIcon name="chat" color={colors.primaryInk} size={18} />
-          <Text style={styles.quickLabel}>Live chat (preview)</Text>
+          <Text style={styles.quickLabel}>
+            {UI_PREVIEW_MODE ? 'Live chat (preview)' : 'Support chat (coming soon)'}
+          </Text>
           <AppIcon name="chevron" color={colors.textSecondary} size={18} />
         </Pressable>
       </AccountSectionCard>
 
       <AccountSectionCard title="My complaints">
         {items.length === 0 ? (
-          <View style={styles.empty}>
+          <View style={styles.empty} testID="complaints-empty">
             <Text style={styles.emptyTitle}>No complaints yet</Text>
-            <Text style={styles.emptyBody}>When you raise a complaint, it will appear here with a local reference ID.</Text>
+            <Text style={styles.emptyBody}>
+              {UI_PREVIEW_MODE
+                ? 'When you raise a complaint, it will appear here with a local reference ID.'
+                : 'Your support tickets will sync here once the live complaints API is published.'}
+            </Text>
           </View>
         ) : (
           items.map((item) => (

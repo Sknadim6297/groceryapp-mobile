@@ -1,109 +1,85 @@
 import { router } from 'expo-router';
-import { LayoutAnimation, Platform, Pressable, StyleSheet, Text, UIManager, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { CatalogImage } from '@/components/home/CatalogImage';
-import { OrderTimeline } from '@/components/orders/OrderTimeline';
 import { AppIcon } from '@/components/ui/AppIcon';
-import { colors, fonts, radii, shadow, space } from '@/constants/theme';
+import { colors, fonts, radii } from '@/constants/theme';
 import { useCatalog } from '@/context/CatalogContext';
-import type { CustomerOrder } from '@/types/order';
+import type { CustomerOrder, OrderStatus } from '@/types/order';
 import { formatRupee } from '@/utils/cartBill';
-import {
-  buildOrderTimeline,
-  isActiveOrder,
-  orderItemCount,
-  orderStatusIcon,
-  orderStatusLabel,
-  statusPillColors,
-} from '@/utils/orderListing';
+import { isActiveOrder, orderStatusIcon } from '@/utils/orderListing';
 
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
-
-const PREVIEW_THUMBS = 3;
+const PREVIEW_THUMBS = 4;
 
 type OrderCardProps = {
   order: CustomerOrder;
-  expanded: boolean;
-  onToggle: () => void;
+  /** Kept for callers; card no longer uses accordion expand. */
+  expanded?: boolean;
+  onToggle?: () => void;
 };
 
-export function OrderCard({ order, expanded, onToggle }: OrderCardProps) {
+/**
+ * Blinkit-style My Orders row: status rail (left) + amount / thumbs / actions (right).
+ */
+export function OrderCard({ order }: OrderCardProps) {
   const { findProduct } = useCatalog();
-  const items = orderItemCount(order);
-  const timeline = buildOrderTimeline(order);
-  const pill = statusPillColors(order.status);
-  const statusIcon = orderStatusIcon(order.status);
   const active = isActiveOrder(order);
+  const cancelled = order.status === 'cancelled';
+  const delivered = order.status === 'delivered';
   const previewItems = order.items.slice(0, PREVIEW_THUMBS);
   const extraItems = Math.max(0, order.items.length - PREVIEW_THUMBS);
-
-  function toggle() {
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    onToggle();
-  }
+  const totalLabel = formatOrderTotal(order);
+  const statusTitle = orderHeadline(order.status);
+  const statusTime = statusTimestamp(order);
+  const iconName = orderStatusIcon(order.status);
+  const statusColor = cancelled ? colors.danger : colors.text;
+  const reason = cancelled ? cancelReasonText(order) : null;
 
   function openDetails() {
     router.push({ pathname: '/order/[id]', params: { id: order.id } });
   }
 
   return (
-    <View style={[styles.card, active && styles.cardActive]} testID={`order-card-${order.id}`}>
-      <View style={[styles.accent, { backgroundColor: pill.border }]} />
-
+    <View style={styles.card} testID={`order-card-${order.id}`}>
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        accessibilityLabel={`Order ${order.id}, ${orderStatusLabel[order.status]}`}
-        onPress={toggle}
-        style={({ pressed }) => [styles.summary, pressed && styles.pressed]}>
-        <View style={styles.topRow}>
-          <View style={[styles.iconPlate, { backgroundColor: pill.background }]}>
-            <AppIcon name={statusIcon} color={pill.text} size={20} />
+        accessibilityLabel={`${statusTitle}. ${totalLabel}`}
+        onPress={openDetails}
+        style={({ pressed }) => [styles.body, pressed && styles.pressed]}>
+        <View style={styles.statusRail}>
+          <View style={[styles.statusIcon, cancelled && styles.statusIconCancelled]}>
+            <AppIcon name={iconName} color={statusColor} size={22} />
           </View>
+          <Text style={[styles.statusTitle, { color: statusColor }]} numberOfLines={2}>
+            {statusTitle}
+          </Text>
+          <Text style={styles.statusTime} numberOfLines={2}>
+            {statusTime}
+          </Text>
+        </View>
 
-          <View style={styles.summaryCopy}>
-            <View style={styles.idRow}>
-              <Text style={styles.orderId} numberOfLines={1}>
-                {formatOrderId(order.id)}
-              </Text>
-              <View style={[styles.statusPill, { backgroundColor: pill.background, borderColor: pill.border }]}>
-                <Text style={[styles.statusLabel, { color: pill.text }]} numberOfLines={1}>
-                  {orderStatusLabel[order.status]}
+        <View style={styles.contentPane}>
+          <View style={styles.priceRow}>
+            <Text style={styles.price}>{totalLabel}</Text>
+            {order.offer?.title ? (
+              <View style={styles.savedPill}>
+                <Text style={styles.savedText} numberOfLines={1}>
+                  {order.offer.title}
                 </Text>
               </View>
-            </View>
-
-            <Text style={styles.placed} numberOfLines={1}>
-              Placed {order.placedAtLabel || '—'}
-            </Text>
-
-            {order.statusDetail && active ? (
-              <Text style={styles.detailLine} numberOfLines={1}>
-                {order.statusDetail}
-              </Text>
             ) : null}
           </View>
 
-          <View style={[styles.chevronBtn, expanded && styles.chevronOpen]} accessibilityElementsHidden>
-            <AppIcon name="chevronDown" color={colors.textSecondary} size={16} />
-          </View>
-        </View>
-
-        <View style={styles.previewRow}>
           <View style={styles.thumbs}>
             {previewItems.length === 0 ? (
               <View style={styles.thumbEmpty}>
-                <AppIcon name="bag" color={colors.primaryInk} size={16} />
+                <AppIcon name="bag" color={colors.primaryInk} size={14} />
               </View>
             ) : (
               previewItems.map((item, index) => {
                 const product = findProduct(item.id);
                 return (
-                  <View
-                    key={`${item.id}-${index}`}
-                    style={[styles.thumb, index > 0 ? styles.thumbOverlap : null]}>
+                  <View key={`${item.id}-${index}`} style={styles.thumb}>
                     {product ? (
                       <CatalogImage source={product.image} style={styles.thumbImage} contentFit="cover" />
                     ) : (
@@ -114,188 +90,208 @@ export function OrderCard({ order, expanded, onToggle }: OrderCardProps) {
               })
             )}
             {extraItems > 0 ? (
-              <View style={[styles.thumb, styles.thumbMore, styles.thumbOverlap]}>
+              <View style={[styles.thumb, styles.thumbMore]}>
                 <Text style={styles.thumbMoreLabel}>+{extraItems}</Text>
               </View>
             ) : null}
           </View>
 
-          <View style={styles.totals}>
-            <Text style={styles.itemsLabel}>
-              {items} {items === 1 ? 'item' : 'items'}
-            </Text>
-            <Text style={styles.totalAmount}>
-              {typeof order.totalAmount === 'number' && Number.isFinite(order.totalAmount)
-                ? formatRupee(order.totalAmount)
-                : '—'}
-            </Text>
-          </View>
-        </View>
-
-        {active && order.eta ? (
-          <View style={styles.etaBanner}>
-            <AppIcon name="clock" color={colors.primaryInk} size={14} />
-            <Text style={styles.etaText} numberOfLines={1}>
-              Arriving in {order.eta.value} {order.eta.unit}
-            </Text>
-          </View>
-        ) : null}
-      </Pressable>
-
-      {expanded ? (
-        <View style={styles.expanded}>
-          <View style={styles.divider} />
-          <Text style={styles.progressTitle}>Delivery progress</Text>
-          <OrderTimeline steps={timeline} />
           <View style={styles.actions}>
             {active ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Track Order"
+                accessibilityLabel="Track order"
                 onPress={() => router.push({ pathname: '/track', params: { id: order.id } })}
-                style={({ pressed }) => [styles.trackButton, pressed && styles.pressed]}
+                style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}
                 testID={`order-track-${order.id}`}>
-                <AppIcon name="truck" color={colors.text} size={16} />
-                <Text style={styles.trackLabel}>Track Order</Text>
+                <Text style={styles.actionLabel}>Track</Text>
               </Pressable>
             ) : null}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="View Order Details"
-              onPress={openDetails}
-              style={({ pressed }) => [
-                active ? styles.detailsButton : styles.trackButton,
-                pressed && styles.pressed,
-              ]}
-              testID={`order-details-${order.id}`}>
-              <Text style={active ? styles.detailsLabel : styles.trackLabel}>View Details</Text>
-              <AppIcon name="chevron" color={active ? colors.primaryInk : colors.text} size={16} />
+              accessibilityLabel="Reorder"
+              onPress={() => router.push('/buy-again')}
+              style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}
+              testID={`order-reorder-${order.id}`}>
+              <Text style={styles.actionLabel}>Reorder</Text>
             </Pressable>
+            {delivered ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Rate order"
+                onPress={() =>
+                  router.push({ pathname: '/delivery-review', params: { id: order.id } })
+                }
+                style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}
+                testID={`order-rate-${order.id}`}>
+                <Text style={styles.actionLabel}>Rate</Text>
+              </Pressable>
+            ) : null}
           </View>
+        </View>
+      </Pressable>
+
+      {reason ? (
+        <View style={styles.reasonBar} accessibilityRole="text">
+          <AppIcon name="info" color={colors.white} size={14} />
+          <Text style={styles.reasonText} numberOfLines={2}>
+            Reason: {reason}
+          </Text>
         </View>
       ) : null}
     </View>
   );
 }
 
-function formatOrderId(id: string): string {
-  const trimmed = id.trim();
-  if (!trimmed) {
-    return '—';
+function orderHeadline(status: OrderStatus): string {
+  switch (status) {
+    case 'cancelled':
+      return 'Order cancelled';
+    case 'delivered':
+      return 'Order delivered';
+    case 'out_for_delivery':
+      return 'Out for delivery';
+    case 'picked_up':
+      return 'Order picked up';
+    case 'packing':
+      return 'Preparing order';
+    case 'confirmed':
+      return 'Order confirmed';
+    case 'placed':
+    default:
+      return 'Order placed';
   }
-  return trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+}
+
+function statusTimestamp(order: CustomerOrder): string {
+  const stamp =
+    order.statusAt?.[order.status] ||
+    order.statusAt?.delivered ||
+    order.statusAt?.cancelled ||
+    order.placedAtLabel;
+  return stamp?.trim() || '—';
+}
+
+function cancelReasonText(order: CustomerOrder): string | null {
+  const detail = order.statusDetail?.trim();
+  if (detail) {
+    return detail;
+  }
+  if ('cancelReasonIds' in order) {
+    const ids = (order as { cancelReasonIds?: string[] }).cancelReasonIds;
+    if (ids && ids.length > 0) {
+      return ids.join(', ');
+    }
+  }
+  return null;
+}
+
+function formatOrderTotal(order: CustomerOrder): string {
+  if (typeof order.totalAmount === 'number' && Number.isFinite(order.totalAmount)) {
+    return formatRupee(order.totalAmount);
+  }
+  if ('total' in order && typeof order.total === 'number' && Number.isFinite(order.total)) {
+    return formatRupee(order.total);
+  }
+  return '—';
 }
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: colors.white,
-    borderRadius: radii.lg,
+    backgroundColor: colors.softBackground,
+    borderRadius: 18,
     overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
-    ...shadow.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
   },
-  cardActive: {
-    borderColor: '#FDE68A',
-  },
-  accent: {
-    height: 4,
-    width: '100%',
-  },
-  summary: {
-    paddingHorizontal: space.md,
-    paddingTop: space.md,
-    paddingBottom: space.md,
-    gap: space.md,
-  },
-  topRow: {
+  body: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: space.md,
+    alignItems: 'stretch',
+    minHeight: 148,
   },
-  iconPlate: {
-    width: 46,
-    height: 46,
-    borderRadius: 14,
+  statusRail: {
+    width: 112,
+    paddingHorizontal: 12,
+    paddingVertical: 16,
+    justifyContent: 'center',
+    gap: 6,
+  },
+  statusIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: colors.white,
+    marginBottom: 2,
   },
-  summaryCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 4,
+  statusIconCancelled: {
+    backgroundColor: colors.dangerSoft,
   },
-  idRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flexWrap: 'wrap',
-  },
-  orderId: {
+  statusTitle: {
     fontFamily: fonts.bold,
-    fontSize: 16,
-    lineHeight: 20,
-    color: colors.text,
-  },
-  statusPill: {
-    borderRadius: 999,
-    borderWidth: 1,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-  },
-  statusLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 11,
-    lineHeight: 14,
-  },
-  placed: {
-    fontFamily: fonts.regular,
     fontSize: 13,
     lineHeight: 17,
+  },
+  statusTime: {
+    fontFamily: fonts.regular,
+    fontSize: 11,
+    lineHeight: 15,
     color: colors.textSecondary,
   },
-  detailLine: {
-    fontFamily: fonts.medium,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.primaryInk,
+  contentPane: {
+    flex: 1,
+    minWidth: 0,
+    margin: 8,
+    marginLeft: 0,
+    backgroundColor: colors.white,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    gap: 10,
+    justifyContent: 'space-between',
   },
-  chevronBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 11,
-    backgroundColor: colors.softBackground,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  chevronOpen: {
-    transform: [{ rotate: '180deg' }],
-  },
-  previewRow: {
+  priceRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: space.md,
+    gap: 8,
+  },
+  price: {
+    fontFamily: fonts.bold,
+    fontSize: 18,
+    lineHeight: 22,
+    color: colors.text,
+  },
+  savedPill: {
+    maxWidth: '55%',
+    backgroundColor: colors.brightYellow,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  savedText: {
+    fontFamily: fonts.bold,
+    fontSize: 10,
+    lineHeight: 12,
+    color: colors.text,
   },
   thumbs: {
     flexDirection: 'row',
     alignItems: 'center',
-    flex: 1,
-    minWidth: 0,
+    gap: 6,
+    flexWrap: 'wrap',
   },
   thumb: {
     width: 40,
     height: 40,
-    borderRadius: 12,
+    borderRadius: 10,
     backgroundColor: colors.softYellow,
-    borderWidth: 2,
-    borderColor: colors.white,
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  thumbOverlap: {
-    marginLeft: -10,
   },
   thumbImage: {
     width: 40,
@@ -303,113 +299,60 @@ const styles = StyleSheet.create({
   },
   thumbFallback: {
     fontFamily: fonts.bold,
-    fontSize: 13,
+    fontSize: 12,
     color: colors.primaryInk,
   },
   thumbEmpty: {
     width: 40,
     height: 40,
-    borderRadius: 12,
+    borderRadius: 10,
     backgroundColor: colors.softYellow,
     alignItems: 'center',
     justifyContent: 'center',
   },
   thumbMore: {
     backgroundColor: colors.ink,
-    borderColor: colors.white,
   },
   thumbMoreLabel: {
     fontFamily: fonts.bold,
     fontSize: 11,
     color: colors.white,
   },
-  totals: {
-    alignItems: 'flex-end',
-    gap: 2,
+  actions: {
+    flexDirection: 'row',
+    gap: 8,
   },
-  itemsLabel: {
+  actionBtn: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: 18,
+    backgroundColor: colors.softYellow,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  actionLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    lineHeight: 16,
+    color: colors.primaryInk,
+  },
+  reasonBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: colors.ink,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  reasonText: {
+    flex: 1,
     fontFamily: fonts.medium,
     fontSize: 12,
     lineHeight: 16,
-    color: colors.textSecondary,
-  },
-  totalAmount: {
-    fontFamily: fonts.bold,
-    fontSize: 16,
-    lineHeight: 20,
-    color: colors.text,
-  },
-  etaBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    alignSelf: 'stretch',
-    backgroundColor: colors.warmBackground,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: '#FDE68A',
-  },
-  etaText: {
-    flex: 1,
-    fontFamily: fonts.semibold,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.primaryInk,
-  },
-  expanded: {
-    paddingHorizontal: space.md,
-    paddingBottom: space.md,
-    gap: 10,
-  },
-  divider: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: colors.border,
-  },
-  progressTitle: {
-    fontFamily: fonts.bold,
-    fontSize: 13,
-    lineHeight: 17,
-    color: colors.text,
-  },
-  actions: {
-    gap: 8,
-  },
-  detailsButton: {
-    minHeight: 46,
-    borderRadius: 14,
-    backgroundColor: colors.cream,
-    borderWidth: 1,
-    borderColor: colors.primaryDark,
-    paddingHorizontal: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  detailsLabel: {
-    fontFamily: fonts.semibold,
-    fontSize: 14,
-    lineHeight: 18,
-    color: colors.primaryInk,
-  },
-  trackButton: {
-    minHeight: 46,
-    borderRadius: 14,
-    backgroundColor: colors.primary,
-    paddingHorizontal: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  trackLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 14,
-    lineHeight: 18,
-    color: colors.text,
+    color: colors.white,
   },
   pressed: {
-    opacity: 0.78,
+    opacity: 0.82,
   },
 });

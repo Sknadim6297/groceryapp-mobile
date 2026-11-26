@@ -1,4 +1,4 @@
-import type { SimulatedOrder } from '@/types/order';
+import type { DeliveryCoordinates, DeliveryHandoff, SimulatedOrder } from '@/types/order';
 
 export type VerifiedCheckoutLine = {
   id: string;
@@ -12,6 +12,9 @@ export function buildVerifiedCashfreeOrder(input: {
   amount: number;
   addressTitle: string;
   addressLine: string;
+  /** Selected delivery pin — carried onto the order so tracking can show the real destination. */
+  deliveryCoordinates?: DeliveryCoordinates;
+  deliveryHandoff?: DeliveryHandoff;
   items: VerifiedCheckoutLine[];
 }): SimulatedOrder {
   return {
@@ -25,6 +28,8 @@ export function buildVerifiedCashfreeOrder(input: {
     },
     addressTitle: input.addressTitle,
     addressLine: input.addressLine,
+    ...(input.deliveryCoordinates ? { deliveryCoordinates: input.deliveryCoordinates } : {}),
+    ...(input.deliveryHandoff ? { deliveryHandoff: input.deliveryHandoff } : {}),
     items: input.items,
     totalAmount: input.amount,
     total: input.amount,

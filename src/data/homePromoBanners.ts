@@ -1,9 +1,12 @@
 import type { ImageSource } from 'expo-image';
 import type { Href } from 'expo-router';
 
+import type { HomeBannerImageKey } from '@/data/homeBannerImages';
+
 /**
  * Home promotional carousel slides.
- * Legacy demo banners remain for UI_PREVIEW; live home prefers presentation CMS seed.
+ * Legacy demo banners remain for UI_PREVIEW; live home uses honest storefront slides
+ * with dedicated full-bleed hero photography.
  */
 export type HomePromoBannerId = string;
 
@@ -22,55 +25,113 @@ export type HomePromoBanner = {
   badgeLabel?: string;
   /** Explicit UI-preview-only slide. */
   demoOnly?: boolean;
-  /** Use produce photo on the right when true. */
+  /** @deprecated Prefer imageKey / presentationImage full-bleed heroes. */
   showProduceImage?: boolean;
-  /** CMS / seed image when available (preferred over default produce cutout). */
+  /** Local hero key resolved in the carousel (avoids binary requires in unit tests). */
+  imageKey?: HomeBannerImageKey;
+  /** Full-bleed hero photograph when already resolved (CMS / seed). */
   presentationImage?: ImageSource;
 };
 
 export const HOME_PROMO_BANNERS: readonly HomePromoBanner[] = [
   {
     id: 'savings',
-    title: 'Big savings\non daily needs',
-    subtitle: 'Fresh groceries at great prices every day',
-    ctaLabel: 'Shop Deals',
-    href: '/shop',
+    title: 'Fresh picks\nfor your kitchen',
+    subtitle: 'Handpicked fruits & vegetables from our store',
+    ctaLabel: 'Shop Fresh',
+    href: { pathname: '/collection/[id]', params: { id: 'fresh' } },
     tone: 'warm',
-    accessibilityLabel: 'Demo offer. Big savings on daily needs.',
-    badgeLabel: 'UP TO\n50% OFF',
-    showProduceImage: true,
+    accessibilityLabel: 'Demo offer. Fresh picks for your kitchen.',
+    badgeLabel: 'FRESH',
+    imageKey: 'fresh',
   },
   {
-    id: 'minutes',
-    title: 'Grocery in Minutes',
-    subtitle: 'Daily essentials delivered super fast',
-    ctaLabel: 'Order Now',
+    id: 'dairy',
+    title: 'Dairy &\nBreakfast',
+    subtitle: 'Milk, eggs and everyday morning essentials',
+    ctaLabel: 'Browse Dairy',
     href: '/shop',
-    tone: 'violet',
-    accessibilityLabel: 'Demo banner. Ten minutes is not a confirmed delivery time.',
-    badgeLabel: '10\nMINS',
+    tone: 'cream',
+    accessibilityLabel: 'Demo banner. Dairy and breakfast essentials.',
+    badgeLabel: 'DAILY',
+    imageKey: 'dairy',
   },
   {
-    id: 'delivery',
-    title: 'Get Free Delivery',
-    subtitle: 'On orders above ₹499',
-    ctaLabel: 'Shop Now',
+    id: 'pantry',
+    title: 'Pantry\nStaples',
+    subtitle: 'Rice, dals, spices and cooking oils',
+    ctaLabel: 'Shop Pantry',
     href: '/shop',
     tone: 'green',
-    accessibilityLabel: 'Demo banner. Free delivery is not confirmed.',
+    accessibilityLabel: 'Demo banner. Pantry staples for daily cooking.',
+    imageKey: 'pantry',
   },
   {
-    id: 'fruits',
-    title: 'Fresh Fruits & Vegetables',
-    subtitle: 'Farm fresh • Handpicked • Hygienic',
-    ctaLabel: 'Shop Now',
-    href: { pathname: '/collection/[id]', params: { id: 'fresh' } },
+    id: 'snacks',
+    title: 'Snacks &\nBeverages',
+    subtitle: 'Tea, juices, biscuits and light bites',
+    ctaLabel: 'Explore',
+    href: '/shop',
     tone: 'mint',
-    accessibilityLabel: 'Fresh fruits and vegetables. Open Fresh Essentials collection.',
-    badgeLabel: '100%\nFresh',
-    showProduceImage: true,
+    accessibilityLabel: 'Demo banner. Snacks and beverages.',
+    imageKey: 'snacks',
   },
 ];
+
+/**
+ * Honest normal-mode home highlights — no unverified delivery timers or unconfirmed discounts.
+ */
+export const LIVE_HOME_PROMO_BANNERS: readonly HomePromoBanner[] = [
+  {
+    id: 'live-fresh',
+    title: 'Fresh Fruits &\nVegetables',
+    subtitle: 'Farm fresh · Handpicked · Hygienic',
+    ctaLabel: 'Shop Fresh',
+    href: { pathname: '/collection/[id]', params: { id: 'fresh' } },
+    tone: 'warm',
+    accessibilityLabel: 'Fresh fruits and vegetables. Open Fresh Essentials collection.',
+    imageKey: 'fresh',
+  },
+  {
+    id: 'live-dairy',
+    title: 'Dairy &\nBreakfast',
+    subtitle: 'Milk, eggs and morning essentials',
+    ctaLabel: 'Browse Shop',
+    href: '/shop',
+    tone: 'cream',
+    accessibilityLabel: 'Browse dairy and breakfast essentials in Shop.',
+    imageKey: 'dairy',
+  },
+  {
+    id: 'live-pantry',
+    title: 'Daily Grocery\nEssentials',
+    subtitle: 'Rice, dals, spices and cooking oils',
+    ctaLabel: 'Explore Shop',
+    href: '/shop',
+    tone: 'green',
+    accessibilityLabel: 'Browse MayapurBazaar daily grocery essentials in Shop.',
+    imageKey: 'pantry',
+  },
+  {
+    id: 'live-snacks',
+    title: 'Snacks &\nBeverages',
+    subtitle: 'Tea, drinks and light bites from our store',
+    ctaLabel: 'Top Picks',
+    href: '/top-picks',
+    tone: 'mint',
+    accessibilityLabel: 'Explore snacks, beverages and store top picks.',
+    imageKey: 'snacks',
+  },
+];
+
+export function resolveHomePromoBannersForMode(
+  previewMode: boolean,
+  banners?: readonly HomePromoBanner[],
+): HomePromoBanner[] {
+  return resolveHomePromoBanners(
+    banners ?? (previewMode ? HOME_PROMO_BANNERS : LIVE_HOME_PROMO_BANNERS),
+  );
+}
 
 /** Ensures the carousel always has at least two slides for peek + autoplay demo. */
 export function resolveHomePromoBanners(
@@ -90,6 +151,7 @@ export function resolveHomePromoBanners(
     accessibilityLabel: 'Demo banner for UI preview only. Not a live promotion.',
     badgeLabel: 'DEMO',
     demoOnly: true,
+    imageKey: 'fresh',
   });
   return base;
 }

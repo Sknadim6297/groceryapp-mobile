@@ -1,37 +1,39 @@
-import { router } from "expo-router";
-import { StatusBar } from "expo-status-bar";
-import { useMemo, useState } from "react";
+import { router } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { useMemo, useState } from 'react';
 import {
-    RefreshControl,
-    ScrollView,
-    StyleSheet,
-    useWindowDimensions,
-    View,
-} from "react-native";
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 
-import { BrandCarousel } from "@/components/home/BrandCarousel";
-import { DeliveryHeader } from "@/components/home/DeliveryHeader";
-import { HomePromoCarousel } from "@/components/home/HomePromoCarousel";
-import { PopularPicks } from "@/components/home/PopularPicks";
-import { ProductSection } from "@/components/home/ProductSection";
-import { CatalogSoftErrorBanner } from "@/components/ui/CatalogSoftErrorBanner";
-import { CatalogStatusPanel } from "@/components/ui/CatalogStatusPanel";
-import { HomeCatalogSkeleton } from "@/components/ui/LoadingSkeleton";
-import { UI_PREVIEW_MODE } from "@/constants/preview";
-import { colors, homeLayout } from "@/constants/theme";
-import { useCatalog } from "@/context/CatalogContext";
-import { HomeCatalogBrowseProvider } from "@/context/HomeCatalogBrowseContext";
-import { useRecentlyViewed } from "@/context/RecentlyViewedContext";
+import { BrandCarousel } from '@/components/home/BrandCarousel';
+import { DeliveryHeader } from '@/components/home/DeliveryHeader';
+import { HomeCategoryTabs } from '@/components/home/HomeCategoryTabs';
+import { HomeHighlightBanner } from '@/components/home/HomeHighlightBanner';
+import { HomePromoCarousel } from '@/components/home/HomePromoCarousel';
+import { HomeSubcategoryStrip } from '@/components/home/HomeSubcategoryStrip';
+import { PopularPicks } from '@/components/home/PopularPicks';
+import { ProductSection } from '@/components/home/ProductSection';
+import { CatalogSoftErrorBanner } from '@/components/ui/CatalogSoftErrorBanner';
+import { CatalogStatusPanel } from '@/components/ui/CatalogStatusPanel';
+import { HomeCatalogSkeleton } from '@/components/ui/LoadingSkeleton';
+import { colors, homeLayout } from '@/constants/theme';
+import { useCatalog } from '@/context/CatalogContext';
+import { HomeCatalogBrowseProvider } from '@/context/HomeCatalogBrowseContext';
+import { useRecentlyViewed } from '@/context/RecentlyViewedContext';
 import {
-    recommendedProducts,
-    spotlightProducts,
-    topSelling,
-} from "@/data/homeFeed";
-import { resolveRecentlyViewedProducts } from "@/data/resolveRecentlyViewedProducts";
-import { mockProducts } from "@/data/mockProducts";
-import { contentColumnWidth } from "@/utils/contentWidth";
-import { deriveCatalogueBrands } from "@/utils/brandIdentity";
-import { buildHomeCatalogueSections } from "@/utils/homeCatalogueSections";
+  recommendedProducts,
+  spotlightProducts,
+  topSelling,
+} from '@/data/homeFeed';
+import { resolveRecentlyViewedProducts } from '@/data/resolveRecentlyViewedProducts';
+import { mockProducts } from '@/data/mockProducts';
+import { contentColumnWidth } from '@/utils/contentWidth';
+import { deriveCatalogueBrands } from '@/utils/brandIdentity';
+import { buildHomeCatalogueSections } from '@/utils/homeCatalogueSections';
 
 export default function HomeScreen() {
   return (
@@ -69,7 +71,6 @@ function HomeScreenBody() {
     }
   }
 
-  const showDemoChrome = UI_PREVIEW_MODE;
   const liveSections = useMemo(
     () => buildHomeCatalogueSections(products),
     [products],
@@ -83,23 +84,13 @@ function HomeScreenBody() {
     [findProduct, recentlyViewedIds],
   );
 
-  // Distinct product rails only — category browse lives in the header.
+  // Live mode strictly renders backend catalogue products (never fall back to mock fixtures).
   const productRails = liveEnabled
     ? {
-        recommended:
-          liveSections.recommended.length > 0
-            ? liveSections.recommended
-            : recommendedProducts,
-        spotlight:
-          liveSections.spotlight.length > 0
-            ? liveSections.spotlight
-            : spotlightProducts,
-        popular:
-          liveSections.popular.length > 0 ? liveSections.popular : mockProducts,
-        topSelling:
-          liveSections.topSelling.length > 0
-            ? liveSections.topSelling
-            : topSelling,
+        recommended: liveSections.recommended,
+        spotlight: liveSections.spotlight,
+        popular: liveSections.popular,
+        topSelling: liveSections.topSelling,
       }
     : {
         recommended: recommendedProducts,
@@ -115,8 +106,7 @@ function HomeScreenBody() {
         <DeliveryHeader />
         <ScrollView
           contentContainerStyle={styles.content}
-          showsVerticalScrollIndicator={false}
-        >
+          showsVerticalScrollIndicator={false}>
           <View style={[styles.column, { width: contentWidth }]}>
             <HomeCatalogSkeleton />
           </View>
@@ -125,7 +115,7 @@ function HomeScreenBody() {
     );
   }
 
-  if (liveEnabled && state.status === "error" && products.length === 0) {
+  if (liveEnabled && state.status === 'error' && products.length === 0) {
     return (
       <View style={styles.screen}>
         <StatusBar style="dark" />
@@ -141,7 +131,7 @@ function HomeScreenBody() {
   }
 
   // Only treat a successful empty response as "no products" — never mask a network error.
-  if (liveEnabled && state.status === "ready" && products.length === 0) {
+  if (liveEnabled && state.status === 'ready' && products.length === 0) {
     return (
       <View style={styles.screen}>
         <StatusBar style="dark" />
@@ -175,8 +165,7 @@ function HomeScreenBody() {
               tintColor={colors.primaryInk}
             />
           ) : undefined
-        }
-      >
+        }>
         <View style={[styles.column, { width: contentWidth }]}>
           <DeliveryHeader />
           {liveEnabled && message && products.length > 0 ? (
@@ -186,7 +175,10 @@ function HomeScreenBody() {
               retrying={retrying || refreshing}
             />
           ) : null}
-          {showDemoChrome ? <HomePromoCarousel /> : null}
+          <HomePromoCarousel />
+          <HomeCategoryTabs />
+          <HomeSubcategoryStrip />
+          <HomeHighlightBanner />
           {catalogueBrands.length > 0 ? <BrandCarousel brands={catalogueBrands} /> : null}
           {recentlyViewed.length > 0 ? (
             <ProductSection
@@ -211,7 +203,9 @@ function HomeScreenBody() {
               columns={2}
             />
           ) : null}
-          <PopularPicks products={productRails.popular.slice(0, 8)} />
+          {productRails.popular.length > 0 ? (
+            <PopularPicks products={productRails.popular.slice(0, 8)} />
+          ) : null}
           {productRails.topSelling.length > 0 ? (
             <ProductSection
               title="Top selling today"
@@ -234,9 +228,9 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
-    alignItems: "center",
+    alignItems: 'center',
     flexGrow: 1,
-    paddingBottom: 8,
+    paddingBottom: 20,
   },
   column: {
     backgroundColor: colors.warmBackground,

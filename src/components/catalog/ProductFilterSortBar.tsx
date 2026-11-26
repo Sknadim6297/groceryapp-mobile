@@ -10,6 +10,8 @@ type ProductFilterSortBarProps = {
   activeFilterCount: number;
   onOpenFilters: () => void;
   onOpenSort: () => void;
+  /** Single “Filter & Sort” control (quick-commerce category layout). */
+  variant?: 'split' | 'combined';
 };
 
 export function ProductFilterSortBar({
@@ -17,8 +19,48 @@ export function ProductFilterSortBar({
   activeFilterCount,
   onOpenFilters,
   onOpenSort,
+  variant = 'split',
 }: ProductFilterSortBarProps) {
   const filtersActive = activeFilterCount > 0;
+
+  if (variant === 'combined') {
+    return (
+      <View style={styles.row} testID="product-filter-sort-bar">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            filtersActive
+              ? `Filter and Sort, ${activeFilterCount} filters active`
+              : `Filter and Sort, ${sortLabel(sort)}`
+          }
+          onPress={onOpenFilters}
+          onLongPress={onOpenSort}
+          style={({ pressed }) => [
+            styles.combined,
+            filtersActive && styles.pillActive,
+            pressed && styles.pressed,
+          ]}
+          testID="product-filters-button">
+          <AppIcon name="sliders" color={colors.text} size={16} />
+          <Text style={styles.pillLabel}>Filter & Sort</Text>
+          {filtersActive ? (
+            <View style={styles.badge} accessibilityElementsHidden>
+              <Text style={styles.badgeText}>{activeFilterCount}</Text>
+            </View>
+          ) : null}
+          <AppIcon name="chevronDown" color={colors.textSecondary} size={16} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Sort: ${sortLabel(sort)}`}
+          onPress={onOpenSort}
+          style={({ pressed }) => [styles.sortGhost, pressed && styles.pressed]}
+          testID="product-sort-button">
+          <AppIcon name="sort" color={colors.textSecondary} size={16} />
+        </Pressable>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.row} testID="product-filter-sort-bar">
@@ -70,6 +112,29 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 999,
+    backgroundColor: colors.white,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  combined: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 40,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: colors.white,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  sortGhost: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: colors.white,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,

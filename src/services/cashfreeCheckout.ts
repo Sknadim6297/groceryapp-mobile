@@ -1,15 +1,21 @@
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
+import {
+  CASHFREE_ENV,
+  isLiveCashfreeCheckoutBlocked,
+  LIVE_PAYMENT_BLOCKED_MESSAGE,
+} from '@/constants/cashfree';
+import { loadCashfreeNativeSdk } from '@/services/cashfreeNativeSdk';
+
 /**
  * Cashfree checkout launcher.
  *
- * Native PG SDK is intentionally not required here:
- * - It breaks EAS "Exporting server" (imports package.json)
- * - It is large for the under-20MB download APK
- * - Official WebView session checkout covers Expo Go + slim client APK
+ * - Android / iOS development or release builds: native Cashfree PG SDK (drop checkout).
+ * - Expo Go, web, or any build where the native module is not linked: the caller opens the
+ *   official WebView session checkout at `/payment-checkout`.
  *
- * Payment success still depends on backend VerifyPayment — never the WebView alone.
+ * Payment success always depends on backend VerifyPayment — never on a client callback alone.
  */
 
 export type CashfreeCheckoutCallbacks = {
@@ -22,7 +28,10 @@ export type CashfreeCheckoutStartResult =
   | { ok: false; message: string; code: 'unsupported' | 'unavailable' | 'invalid' | 'start_failed' };
 
 export function isCashfreeNativeCheckoutAvailable(): boolean {
-  return false;
+  if (Platform.OS === 'web') {
+    return false;
+  }
+  return loadCashfreeNativeSdk() !== null;
 }
 
 export function getCashfreeUnavailableReason(): string {
@@ -30,30 +39,62 @@ export function getCashfreeUnavailableReason(): string {
     return 'Cashfree checkout runs in the Mayapur Bazaar Android/iOS app.';
   }
   if (Constants.appOwnership === 'expo') {
-    return 'Opening Cashfree secure WebView checkout…';
+    return 'Expo Go does not include the Cashfree native SDK — opening secure WebView checkout instead.';
   }
-  return 'Opening Cashfree secure WebView checkout…';
+  return 'Cashfree native SDK is not linked in this build — opening secure WebView checkout instead.';
 }
 
-/** No-op: native SDK callbacks are unused while WebView checkout is the path. */
-export function bindCashfreeCheckoutCallbacks(_callbacks: CashfreeCheckoutCallbacks): () => void {
-  return () => undefined;
+let removeActiveCallbacks: (() => void) | null = null;
+
+/** Removes native SDK listeners. Safe to call repeatedly. */
+export function unbindCashfreeCheckoutCallbacks(): void {
+  removeActiveCallbacks?.();
+  removeActiveCallbacks = null;
 }
 
 /**
- * Native SDK start is disabled. Callers should open `/payment-checkout` WebView instead.
+ * Starts the native Cashfree drop checkout. On `ok: false` the caller must fall back to the
+ * WebView checkout — never mark the order paid.
  */
-export function startCashfreeWebCheckout(_input: {
-  paymentSessionId: string;
-  orderId: string;
-}): CashfreeCheckoutStartResult {
-  return {
-    ok: false,
-    code: 'unavailable',
-    message: getCashfreeUnavailableReason(),
-  };
+export function startCashfreeNativeCheckout(
+  input: { paymentSessionId: string; orderId: string },
+  callbacks: CashfreeCheckoutCallbacks,
+): CashfreeCheckoutStartResult {
+  if (isLiveCashfreeCheckoutBlocked()) {
+    return { ok: false, code: 'unsupported', message: LIVE_PAYMENT_BLOCKED_MESSAGE };
+  }
+  const paymentSessionId = input.paymentSessionId.trim();
+  const orderId = input.orderId.trim();
+  if (!paymentSessionId || !orderId) {
+    return { ok: false, code: 'invalid', message: 'Payment session is incomplete.' };
+  }
+  if (Platform.OS === 'web') {
+    return { ok: false, code: 'unsupported', message: getCashfreeUnavailableReason() };
+  }
+
+  const sdk = loadCashfreeNativeSdk();
+  if (!sdk) {
+    return { ok: false, code: 'unavailable', message: getCashfreeUnavailableReason() };
+  }
+
+  try {
+    unbindCashfreeCheckoutCallbacks();
+    removeActiveCallbacks = sdk.setCallbacks({
+      onVerify: (verifiedOrderId) => callbacks.onVerify(verifiedOrderId || orderId),
+      onError: (message, failedOrderId) => callbacks.onError(message, failedOrderId || orderId),
+    });
+    sdk.startSessionCheckout({ paymentSessionId, orderId, environment: CASHFREE_ENV });
+    return { ok: true };
+  } catch (error) {
+    unbindCashfreeCheckoutCallbacks();
+    return {
+      ok: false,
+      code: 'start_failed',
+      message: error instanceof Error ? error.message : 'Could not start Cashfree checkout.',
+    };
+  }
 }
 
 export function resetCashfreeCheckoutCacheForTests(): void {
-  // no-op
+  unbindCashfreeCheckoutCallbacks();
 }

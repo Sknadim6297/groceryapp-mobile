@@ -1,19 +1,14 @@
+import { isRunningInExpoGo } from 'expo';
 import Constants from 'expo-constants';
-import {
-  Component,
-  forwardRef,
-  useImperativeHandle,
-  useRef,
-  useState,
-  type ErrorInfo,
-  type ReactNode,
-} from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import MapView, { PROVIDER_GOOGLE, type Region } from 'react-native-maps';
+import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
+import { Platform, StyleSheet, Text, View } from 'react-native';
+import MapView, { PROVIDER_DEFAULT, PROVIDER_GOOGLE, type Region } from 'react-native-maps';
 
+import { MapCrashBoundary } from '@/components/location/MapCrashBoundary';
 import type { DeliveryMapHandle, MapRegion } from '@/components/location/mapRegion';
 import { GOOGLE_MAPS_ATTRIBUTION } from '@/constants/mapStyle';
 import { colors, fonts } from '@/constants/theme';
+import { canMountGoogleMapView } from '@/utils/googleMapsConfig';
 
 type DeliveryMapProps = {
   /** Used only on first mount. Later moves must go through animateToRegion. */
@@ -21,38 +16,12 @@ type DeliveryMapProps = {
   onRegionChangeComplete: (region: MapRegion, isGesture: boolean | undefined) => void;
   /** Only enable after foreground location permission is granted. */
   showsUserLocation?: boolean;
+  /** Fires once when the customer starts dragging the map (lifts the center pin). */
+  onDragStart?: () => void;
 };
 
-type MapCrashBoundaryProps = {
-  children: ReactNode;
-  onCrash: () => void;
-};
-
-type MapCrashBoundaryState = {
-  crashed: boolean;
-};
-
-const isExpoGo = Constants.appOwnership === 'expo';
-
-/** Catches JS-side map failures so the location screen stays mounted. */
-class MapCrashBoundary extends Component<MapCrashBoundaryProps, MapCrashBoundaryState> {
-  state: MapCrashBoundaryState = { crashed: false };
-
-  static getDerivedStateFromError(): MapCrashBoundaryState {
-    return { crashed: true };
-  }
-
-  componentDidCatch(_error: Error, _info: ErrorInfo) {
-    this.props.onCrash();
-  }
-
-  render() {
-    if (this.state.crashed) {
-      return null;
-    }
-    return this.props.children;
-  }
-}
+/** Expo Go never embeds this app's AndroidManifest Maps key. */
+const isExpoGo = isRunningInExpoGo();
 
 function MapFallback({ message }: { message: string }) {
   return (
@@ -69,23 +38,24 @@ function MapFallback({ message }: { message: string }) {
 
 function missingKeyMessage(): string {
   if (isExpoGo) {
-    return 'Google Maps needs a development build with your API key (expo run:android / EAS). Expo Go cannot use your project key.';
+    return 'Google Maps needs a development build with your API key (npx expo run:android / EAS). Expo Go cannot use your project key.';
   }
-  return 'Add EXPO_PUBLIC_GOOGLE_MAPS_API_KEY (and rebuild) so Google Maps can load.';
+  return 'This build has no Google Maps native key. Set GOOGLE_MAPS_ANDROID_API_KEY (.env.local, or an EAS environment variable) and rebuild the app.';
 }
 
 export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(function DeliveryMap(
-  { initialRegion, onRegionChangeComplete, showsUserLocation = false },
+  { initialRegion, onRegionChangeComplete, showsUserLocation = false, onDragStart },
   ref,
 ) {
   const mapRef = useRef<MapView | null>(null);
   const [frozenInitial] = useState(() => initialRegion);
   const [crashed, setCrashed] = useState(false);
   const gestureActive = useRef(false);
-  const hasMapsKey = Boolean(
-    (process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY ?? '').trim() ||
-      (Constants.expoConfig?.extra as { googleMapsConfigured?: boolean } | undefined)?.googleMapsConfigured,
-  );
+  // iOS uses Apple Maps (no key, works in Expo Go). Android uses Google Maps with the Maps SDK key.
+  const useAppleMaps = Platform.OS === 'ios';
+  const hasMapsKey =
+    useAppleMaps ||
+    canMountGoogleMapView(Platform.OS, Constants.expoConfig?.extra, { isExpoGo });
 
   useImperativeHandle(ref, () => ({
     animateToRegion(region, duration) {
@@ -116,7 +86,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
         <MapView
           ref={mapRef}
           style={StyleSheet.absoluteFill}
-          provider={PROVIDER_GOOGLE}
+          provider={useAppleMaps ? PROVIDER_DEFAULT : PROVIDER_GOOGLE}
           initialRegion={frozenInitial as Region}
           showsUserLocation={showsUserLocation}
           showsMyLocationButton={false}
@@ -124,10 +94,14 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
           rotateEnabled={false}
           pitchEnabled={false}
           onPanDrag={() => {
+            if (!gestureActive.current) {
+              onDragStart?.();
+            }
             gestureActive.current = true;
           }}
-          onRegionChangeComplete={(region) => {
-            const isGesture = gestureActive.current;
+          onRegionChangeComplete={(region, details) => {
+            // Google Maps reports pinch/double-tap zoom as gestures too; pan-drag is the fallback.
+            const isGesture = details?.isGesture ?? gestureActive.current;
             gestureActive.current = false;
             onRegionChangeComplete(
               {

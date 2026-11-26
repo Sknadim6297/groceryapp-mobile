@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import {
   FlatList,
@@ -11,10 +12,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { DemoBanner } from '@/components/preview/DemoBanner';
 import { TransactionCard } from '@/components/transactions/TransactionCard';
+import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
-import { PlaceholderScreen } from '@/components/ui/PlaceholderScreen';
+import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
-import { colors, fonts, homeLayout } from '@/constants/theme';
+import { colors, fonts, homeLayout, radii } from '@/constants/theme';
 import {
   DEMO_TRANSACTIONS,
   filterDemoTransactions,
@@ -38,18 +40,8 @@ export default function TransactionsScreen() {
     [filter],
   );
 
-  if (!UI_PREVIEW_MODE) {
-    return (
-      <PlaceholderScreen
-        title="Transactions"
-        message="Transactions are not connected yet."
-        withHeader
-      />
-    );
-  }
-
   return (
-    <View style={styles.screen}>
+    <View style={styles.screen} testID="transactions-screen">
       <AppScreenHeader title="Transactions" fallbackHref="/profile" />
       <FlatList
         data={visible}
@@ -62,7 +54,16 @@ export default function TransactionsScreen() {
         ]}
         ListHeaderComponent={
           <View style={styles.headerBlock}>
-            <DemoBanner message="Demo ledger only — no banks, wallets, or live refunds are involved." />
+            {UI_PREVIEW_MODE ? (
+              <DemoBanner message="Demo ledger only — no banks, wallets, or live refunds are involved." />
+            ) : (
+              <BackendStatusBanner
+                title="Transactions Ledger Pending"
+                badgeLabel="Coming Soon"
+                icon="history"
+                message="A dedicated payment & refund ledger API is not published yet. Verified order records appear in My Orders."
+              />
+            )}
             <View style={styles.filters}>
               {FILTERS.map((entry) => {
                 const active = entry.id === filter;
@@ -82,15 +83,33 @@ export default function TransactionsScreen() {
           </View>
         }
         ListEmptyComponent={
-          <View style={styles.empty}>
+          <View style={styles.empty} testID="transactions-empty">
+            <View style={styles.emptyIcon}>
+              <AppIcon name="history" color={colors.primaryInk} size={28} />
+            </View>
             <Text style={styles.emptyTitle}>No transactions yet</Text>
             <Text style={styles.emptyBody}>
-              {filter === 'refunds'
-                ? 'No demo refunds in this filter.'
-                : filter === 'payments'
-                  ? 'No demo payments in this filter.'
-                  : 'Demo payments and refunds will appear here.'}
+              {!UI_PREVIEW_MODE
+                ? filter === 'refunds'
+                  ? 'No refund records available. Refund ledger API integration is pending.'
+                  : filter === 'payments'
+                    ? 'No ledger payment entries to display. Check My Orders for verified order history.'
+                    : 'Payment and refund entries will appear here once the transactions ledger API is live.'
+                : filter === 'refunds'
+                  ? 'No demo refunds in this filter.'
+                  : filter === 'payments'
+                    ? 'No demo payments in this filter.'
+                    : 'Demo payments and refunds will appear here.'}
             </Text>
+            {!UI_PREVIEW_MODE ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="View My Orders"
+                onPress={() => router.push('/orders')}
+                style={({ pressed }) => [styles.ordersBtn, pressed && styles.pressed]}>
+                <Text style={styles.ordersBtnLabel}>View My Orders</Text>
+              </Pressable>
+            ) : null}
           </View>
         }
         ItemSeparatorComponent={() => <View style={styles.gap} />}
@@ -201,8 +220,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 24,
-    paddingVertical: 48,
-    gap: 8,
+    paddingVertical: 40,
+    gap: 10,
+  },
+  emptyIcon: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: colors.softYellow,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   emptyTitle: {
     fontFamily: fonts.bold,
@@ -215,6 +242,20 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     color: colors.textSecondary,
     textAlign: 'center',
+  },
+  ordersBtn: {
+    marginTop: 6,
+    minHeight: 44,
+    paddingHorizontal: 20,
+    borderRadius: radii.pill,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ordersBtnLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 14,
+    color: colors.text,
   },
   backdrop: {
     flex: 1,

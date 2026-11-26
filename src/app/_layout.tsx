@@ -4,8 +4,7 @@ import { DMSans_400Regular } from '@expo-google-fonts/dm-sans/400Regular';
 import { DMSans_500Medium } from '@expo-google-fonts/dm-sans/500Medium';
 import { DMSans_600SemiBold } from '@expo-google-fonts/dm-sans/600SemiBold';
 import { DMSans_700Bold } from '@expo-google-fonts/dm-sans/700Bold';
-import { Inter_400Regular } from '@expo-google-fonts/inter/400Regular';
-import { Inter_700Bold } from '@expo-google-fonts/inter/700Bold';
+import { DMSans_800ExtraBold } from '@expo-google-fonts/dm-sans/800ExtraBold';
 import { DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { useFonts } from 'expo-font';
 import * as SplashScreen from 'expo-splash-screen';
@@ -57,8 +56,7 @@ export default function RootLayout() {
     [fonts.medium]: DMSans_500Medium,
     [fonts.semibold]: DMSans_600SemiBold,
     [fonts.bold]: DMSans_700Bold,
-    [fonts.interRegular]: Inter_400Regular,
-    [fonts.interBold]: Inter_700Bold,
+    [fonts.extrabold]: DMSans_800ExtraBold,
   });
 
   useEffect(() => {

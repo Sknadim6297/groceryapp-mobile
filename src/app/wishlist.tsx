@@ -11,22 +11,19 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { BrandCatalogBanner } from '@/components/catalog/BrandCatalogBanner';
-import { CatalogBreadcrumb } from '@/components/catalog/CatalogBreadcrumb';
 import { ProductCard } from '@/components/home/ProductCard';
 import { productCardWidth, productColumns } from '@/components/home/productLayout';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
-import { EmptyState } from '@/components/ui/EmptyState';
-import { PrimaryButton } from '@/components/ui/PrimaryButton';
-import { colors, fonts, homeLayout } from '@/constants/theme';
-import { contentColumnWidth } from '@/utils/contentWidth';
+import { colors, fonts, homeLayout, radii } from '@/constants/theme';
 import { useCatalog } from '@/context/CatalogContext';
 import { useWishlist } from '@/context/WishlistContext';
 import { resolveWishlistEntries, type WishlistEntry } from '@/data/resolveWishlistProducts';
+import { profileRoutes } from '@/navigation/profileRoutes';
+import { contentColumnWidth } from '@/utils/contentWidth';
 
 const PAGE_PAD = 32;
-const CARD_GAP = 8;
+const CARD_GAP = 10;
 
 export default function WishlistScreen() {
   const insets = useSafeAreaInsets();
@@ -46,42 +43,24 @@ export default function WishlistScreen() {
     );
   }
 
-  const savedLabel = count === 1 ? '1 saved item' : `${count} saved items`;
-
   return (
     <View style={styles.screen}>
-      <AppScreenHeader title="Favorites List" />
-      <View style={styles.chrome}>
-        <BrandCatalogBanner />
-        <CatalogBreadcrumb
-          crumbs={[
-            { label: 'Shop', onPress: () => router.push('/shop') },
-            { label: 'Favorites' },
-          ]}
-        />
-        <Text style={styles.count}>{savedLabel}</Text>
-      </View>
+      <AppScreenHeader title="Wishlist" fallbackHref={profileRoutes.profile} />
 
       {entries.length === 0 ? (
         <View style={[styles.empty, { paddingBottom: Math.max(insets.bottom, 24) }]}>
-          <EmptyState
-            title="Your wishlist is empty"
-            body="Save your favorite products here and find them anytime."
-            art={
-              <View style={styles.emptyIcon}>
-                <AppIcon name="heart" color={colors.danger} size={36} />
-              </View>
-            }
-            action={
-              <View style={styles.emptyAction}>
-                <PrimaryButton
-                  label="Explore Products"
-                  accessibilityLabel="Explore Products"
-                  onPress={() => router.push('/shop')}
-                />
-              </View>
-            }
-          />
+          <View style={styles.emptyIcon}>
+            <AppIcon name="heart" color={colors.primaryInk} size={28} />
+          </View>
+          <Text style={styles.emptyTitle}>No favourites yet</Text>
+          <Text style={styles.emptyBody}>Tap the heart on a product to save it here.</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Browse shop"
+            onPress={() => router.push('/shop')}
+            style={({ pressed }) => [styles.shopBtn, pressed && styles.pressed]}>
+            <Text style={styles.shopLabel}>Browse shop</Text>
+          </Pressable>
         </View>
       ) : (
         <FlatList
@@ -98,6 +77,11 @@ export default function WishlistScreen() {
               paddingBottom: Math.max(insets.bottom, 24),
             },
           ]}
+          ListHeaderComponent={
+            <Text style={styles.count}>
+              {count === 1 ? '1 item' : `${count} items`}
+            </Text>
+          }
           columnWrapperStyle={columns > 1 ? styles.row : undefined}
           showsVerticalScrollIndicator={false}
           initialNumToRender={8}
@@ -118,34 +102,27 @@ export default function WishlistScreen() {
   );
 }
 
-function UnavailableCard({ entry, onRemove }: { entry: Extract<WishlistEntry, { kind: 'unavailable' }>; onRemove: () => void }) {
+function UnavailableCard({
+  entry,
+  onRemove,
+}: {
+  entry: Extract<WishlistEntry, { kind: 'unavailable' }>;
+  onRemove: () => void;
+}) {
   return (
     <View style={styles.unavailable}>
-      <View style={styles.unavailableTop}>
-        <View style={styles.unavailablePhoto}>
-          <AppIcon name="bag" color={colors.textSecondary} size={28} />
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Remove unavailable item ${entry.id} from wishlist`}
-          hitSlop={8}
-          onPress={onRemove}
-          style={styles.heart}>
-          <AppIcon name="heartFill" color={colors.danger} size={16} />
-        </Pressable>
+      <View style={styles.unavailablePhoto}>
+        <AppIcon name="bag" color={colors.textSecondary} size={24} />
       </View>
       <Text numberOfLines={2} style={styles.unavailableName}>
-        Item unavailable
-      </Text>
-      <Text numberOfLines={1} style={styles.unavailableMeta}>
-        No longer in the catalogue
+        Unavailable
       </Text>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Remove from wishlist"
+        accessibilityLabel={`Remove unavailable item ${entry.id} from wishlist`}
         onPress={onRemove}
         style={({ pressed }) => [styles.remove, pressed && styles.pressed]}>
-        <Text style={styles.removeLabel}>REMOVE</Text>
+        <Text style={styles.removeLabel}>Remove</Text>
       </Pressable>
     </View>
   );
@@ -154,21 +131,14 @@ function UnavailableCard({ entry, onRemove }: { entry: Extract<WishlistEntry, { 
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: colors.softBackground,
+    backgroundColor: colors.white,
   },
   centered: {
     alignItems: 'center',
     justifyContent: 'center',
   },
-  chrome: {
-    paddingHorizontal: homeLayout.gutter,
-    paddingBottom: 8,
-    backgroundColor: colors.white,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
   count: {
-    marginTop: 10,
+    marginBottom: 12,
     fontFamily: fonts.medium,
     fontSize: 13,
     lineHeight: 18,
@@ -178,9 +148,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   listContent: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 8,
+    paddingHorizontal: homeLayout.gutter,
+    paddingTop: 12,
   },
   row: {
     gap: CARD_GAP,
@@ -190,82 +159,84 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 28,
-    gap: 10,
+    paddingHorizontal: 32,
+    gap: 8,
   },
   emptyIcon: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: '#FEE2E2',
+    width: 64,
+    height: 64,
+    borderRadius: 20,
+    backgroundColor: colors.softYellow,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
+  },
+  emptyTitle: {
+    fontFamily: fonts.bold,
+    fontSize: 18,
+    lineHeight: 24,
+    color: colors.text,
+    textAlign: 'center',
+  },
+  emptyBody: {
+    fontFamily: fonts.regular,
+    fontSize: 14,
+    lineHeight: 20,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    maxWidth: 260,
+    marginBottom: 10,
+  },
+  shopBtn: {
+    minHeight: 44,
+    minWidth: 160,
+    paddingHorizontal: 20,
+    borderRadius: radii.md,
+    backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  emptyAction: {
-    width: '100%',
-    maxWidth: 320,
-  },
-  unavailable: {
-    flex: 1,
-    width: '100%',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.white,
-    paddingHorizontal: 6,
-    paddingTop: 4,
-    paddingBottom: 6,
-  },
-  unavailableTop: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-  },
-  unavailablePhoto: {
-    flex: 1,
-    aspectRatio: 1.22,
-    borderRadius: 10,
-    backgroundColor: '#F6F7F9',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  heart: {
-    width: 22,
-    height: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginLeft: 2,
-  },
-  unavailableName: {
-    marginTop: 6,
-    fontFamily: fonts.semibold,
-    fontSize: 12,
-    lineHeight: 15,
+  shopLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 14,
     color: colors.text,
   },
-  unavailableMeta: {
-    marginTop: 2,
-    fontFamily: fonts.regular,
-    fontSize: 11,
-    lineHeight: 14,
+  unavailable: {
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    backgroundColor: colors.softBackground,
+    padding: 8,
+    gap: 6,
+  },
+  unavailablePhoto: {
+    aspectRatio: 1.1,
+    borderRadius: 10,
+    backgroundColor: colors.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unavailableName: {
+    fontFamily: fonts.semibold,
+    fontSize: 12,
+    lineHeight: 16,
     color: colors.textSecondary,
   },
   remove: {
-    marginTop: 8,
-    height: 28,
+    minHeight: 30,
     borderRadius: 8,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
+    backgroundColor: colors.white,
     alignItems: 'center',
     justifyContent: 'center',
   },
   removeLabel: {
-    fontFamily: fonts.bold,
+    fontFamily: fonts.semibold,
     fontSize: 12,
-    lineHeight: 15,
     color: colors.textSecondary,
-    letterSpacing: 0.3,
   },
   pressed: {
-    opacity: 0.75,
+    opacity: 0.78,
   },
 });

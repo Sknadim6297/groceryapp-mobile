@@ -4,6 +4,7 @@
  */
 
 import type { PendingPaymentSnapshot } from '@/types/cashfreePayment';
+import { parseDeliveryHandoff } from '@/utils/deliveryHandoff';
 
 const STORAGE_KEY = 'groceryapp.pending-cashfree-payment.v1';
 
@@ -100,6 +101,18 @@ export function parsePendingPaymentSnapshot(raw: string | null): PendingPaymentS
       }
     }
 
+    const coords = asRecord(record.deliveryCoordinates);
+    const latitude = typeof coords?.latitude === 'number' ? coords.latitude : Number.NaN;
+    const longitude = typeof coords?.longitude === 'number' ? coords.longitude : Number.NaN;
+    const deliveryCoordinates =
+      Number.isFinite(latitude) &&
+      Number.isFinite(longitude) &&
+      Math.abs(latitude) <= 90 &&
+      Math.abs(longitude) <= 180
+        ? { latitude, longitude }
+        : undefined;
+    const deliveryHandoff = parseDeliveryHandoff(record.deliveryHandoff);
+
     return {
       orderId,
       paymentSessionId,
@@ -109,6 +122,8 @@ export function parsePendingPaymentSnapshot(raw: string | null): PendingPaymentS
       customerPhone,
       addressTitle,
       addressLine,
+      ...(deliveryCoordinates ? { deliveryCoordinates } : {}),
+      ...(deliveryHandoff ? { deliveryHandoff } : {}),
       itemSummary,
       submitToken,
     };

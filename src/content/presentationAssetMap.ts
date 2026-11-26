@@ -29,6 +29,10 @@ const ASSET_BY_PATH: Record<string, ImageSource> = {
   'assets/images/home/drinks.jpg': require('@/assets/images/home/drinks.jpg'),
   'assets/images/home/cleaning.jpg': require('@/assets/images/home/cleaning.jpg'),
   'assets/images/home/banner-produce.jpg': require('@/assets/images/home/banner-produce.jpg'),
+  'assets/images/home/banners/banner-fresh-produce.jpg': require('@/assets/images/home/banners/banner-fresh-produce.jpg'),
+  'assets/images/home/banners/banner-dairy-essentials.jpg': require('@/assets/images/home/banners/banner-dairy-essentials.jpg'),
+  'assets/images/home/banners/banner-pantry-staples.jpg': require('@/assets/images/home/banners/banner-pantry-staples.jpg'),
+  'assets/images/home/banners/banner-snacks-drinks.jpg': require('@/assets/images/home/banners/banner-snacks-drinks.jpg'),
   'assets/images/home/juices.jpg': require('@/assets/images/home/juices.jpg'),
 };
 

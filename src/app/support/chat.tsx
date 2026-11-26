@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -22,6 +22,8 @@ import { AnimatedPressable } from '@/components/ui/AnimatedPressable';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { useToast } from '@/components/ui/AppToast';
+import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
+import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
 import { supportFaqById } from '@/data/supportFaq';
@@ -51,6 +53,10 @@ function firstParam(value: string | string[] | undefined) {
 }
 
 export default function SupportLiveChatScreen() {
+  return <SupportLiveChatBody />;
+}
+
+function SupportLiveChatBody() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const reducedMotion = useReducedMotion();
@@ -87,8 +93,12 @@ export default function SupportLiveChatScreen() {
   const [showJump, setShowJump] = useState(false);
 
   const faqChip = faq && dismissedFaqId !== faq.id ? faq.question : null;
-  const listItems = useMemo(() => buildSupportChatListItems(messages), [messages]);
-  const canSend = (canSendChatText(draft) || Boolean(pendingImageUri)) && !sending;
+  const listItems = useMemo(
+    () => (UI_PREVIEW_MODE ? buildSupportChatListItems(messages) : []),
+    [messages],
+  );
+  const canSend =
+    UI_PREVIEW_MODE && (canSendChatText(draft) || Boolean(pendingImageUri)) && !sending;
   const enter = reducedMotion ? undefined : FadeInUp.duration(180);
 
   const scrollToLatest = useCallback((animated = true) => {
@@ -98,6 +108,11 @@ export default function SupportLiveChatScreen() {
   }, [reducedMotion]);
 
   const reloadThread = useCallback(async () => {
+    if (!UI_PREVIEW_MODE) {
+      setMessages([]);
+      setLoading(false);
+      return;
+    }
     try {
       if (!storeReadyRef.current && Platform.OS !== 'web') {
         await activateDeviceSupportChatStore();
@@ -116,6 +131,13 @@ export default function SupportLiveChatScreen() {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      if (!UI_PREVIEW_MODE) {
+        if (!cancelled) {
+          setMessages([]);
+          setLoading(false);
+        }
+        return;
+      }
       try {
         if (!storeReadyRef.current && Platform.OS !== 'web') {
           await activateDeviceSupportChatStore();
@@ -175,6 +197,10 @@ export default function SupportLiveChatScreen() {
 
   async function onSend() {
     void hapticSelection();
+    if (!UI_PREVIEW_MODE) {
+      showToast('info', 'Support chat backend integration is pending.');
+      return;
+    }
     const text = draft.trim();
     const imageUri = pendingImageUri;
     if ((!text && !imageUri) || sendingRef.current) {
@@ -200,6 +226,10 @@ export default function SupportLiveChatScreen() {
 
   async function onPickImage() {
     void hapticSelection();
+    if (!UI_PREVIEW_MODE) {
+      showToast('info', 'Support chat attachments await backend integration.');
+      return;
+    }
     try {
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (!permission.granted) {
@@ -269,14 +299,14 @@ export default function SupportLiveChatScreen() {
   }
 
   return (
-    <View style={styles.screen}>
+    <View style={styles.screen} testID="support-chat-screen">
       <AppScreenHeader
         title="Live Chat"
         fallbackHref={profileRoutes.help}
         right={
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Demo chat information"
+            accessibilityLabel="Support chat information"
             hitSlop={8}
             onPress={() => setInfoOpen(true)}
             style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}>
@@ -287,7 +317,9 @@ export default function SupportLiveChatScreen() {
       <View style={styles.statusStrip}>
         <View style={styles.statusDot} />
         <Text style={styles.statusText} numberOfLines={1}>
-          Demo Chat · Not connected to a live agent
+          {UI_PREVIEW_MODE
+            ? 'Demo Chat · Not connected to a live agent'
+            : 'Support Chat · Backend Integration Pending'}
         </Text>
       </View>
 
@@ -295,6 +327,17 @@ export default function SupportLiveChatScreen() {
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}>
+        {!UI_PREVIEW_MODE ? (
+          <View style={styles.pendingBannerWrap}>
+            <BackendStatusBanner
+              title="Live Support Chat Coming Soon"
+              badgeLabel="Backend Pending"
+              icon="chat"
+              message="Real-time agent messaging and file uploads await a published customer support chat API. Browse Help FAQs below for instant answers."
+            />
+          </View>
+        ) : null}
+
         {faqChip ? (
           <View style={styles.chipRow}>
             <View style={styles.chip}>
@@ -320,7 +363,7 @@ export default function SupportLiveChatScreen() {
           {loading ? (
             <View style={styles.centerState}>
               <ActivityIndicator color={colors.primaryInk} />
-              <Text style={styles.stateBody}>Loading local demo chat…</Text>
+              <Text style={styles.stateBody}>Loading support chat…</Text>
             </View>
           ) : (
             <FlatList
@@ -355,9 +398,19 @@ export default function SupportLiveChatScreen() {
                   </View>
                   <Text style={styles.emptyTitle}>How can we help you?</Text>
                   <Text style={styles.emptyBody}>
-                    Start a conversation to describe your issue. Messages stay on this device — this is a demo chat,
-                    not a live support agent.
+                    {UI_PREVIEW_MODE
+                      ? 'Start a conversation to describe your issue. Messages stay on this device — this is a demo chat, not a live support agent.'
+                      : 'Support chat is ready on the frontend, while live messaging awaits backend integration. Browse Support Center FAQs for help.'}
                   </Text>
+                  {!UI_PREVIEW_MODE ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Open Help Center FAQs"
+                      onPress={() => router.push(profileRoutes.help)}
+                      style={({ pressed }) => [styles.faqBtn, pressed && styles.pressed]}>
+                      <Text style={styles.faqBtnLabel}>Browse Help FAQs</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               }
             />
@@ -406,21 +459,27 @@ export default function SupportLiveChatScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Attach image"
+              accessibilityState={{ disabled: !UI_PREVIEW_MODE }}
+              disabled={!UI_PREVIEW_MODE}
               hitSlop={6}
               onPress={() => void onPickImage()}
-              style={styles.attachBtn}>
+              style={[styles.attachBtn, !UI_PREVIEW_MODE && styles.sendBtnDisabled]}>
               <AppIcon name="paperclip" color={colors.textSecondary} size={20} />
             </Pressable>
             <TextInput
               value={draft}
               onChangeText={setDraft}
-              placeholder="Type your message..."
+              placeholder={
+                UI_PREVIEW_MODE
+                  ? 'Type your message...'
+                  : 'Messaging unavailable (backend integration pending)'
+              }
               placeholderTextColor={colors.textSecondary}
               accessibilityLabel="Type your message"
               multiline
               maxLength={SUPPORT_CHAT_MAX_TEXT}
               style={styles.input}
-              editable={!sending}
+              editable={UI_PREVIEW_MODE && !sending}
             />
             <AnimatedPressable
               accessibilityRole="button"
@@ -445,10 +504,13 @@ export default function SupportLiveChatScreen() {
             <View style={styles.infoIcon}>
               <AppIcon name="info" color={colors.text} size={22} />
             </View>
-            <Text style={styles.infoTitle}>Demo Live Chat</Text>
+            <Text style={styles.infoTitle}>
+              {UI_PREVIEW_MODE ? 'Demo Live Chat' : 'Support Chat Status'}
+            </Text>
             <Text style={styles.infoBody}>
-              This screen stores messages on this device only. No support agent is online, and nothing is uploaded to a
-              live helpdesk. Use email if you need to contact the store outside this preview.
+              {UI_PREVIEW_MODE
+                ? 'This screen stores messages on this device only. No support agent is online, and nothing is uploaded to a live helpdesk.'
+                : 'Live chat requires a real-time support API (Backend Integration Pending). Please check Help Center FAQs or contact the store for urgent queries.'}
             </Text>
             <Pressable accessibilityRole="button" onPress={() => setInfoOpen(false)}>
               <Text style={styles.infoClose}>Got it</Text>
@@ -508,6 +570,13 @@ const styles = StyleSheet.create({
     fontFamily: fonts.medium,
     fontSize: 12,
     color: colors.textSecondary,
+  },
+  pendingBannerWrap: {
+    paddingHorizontal: space.lg,
+    paddingTop: space.sm,
+    maxWidth: homeLayout.maxWidth,
+    width: '100%',
+    alignSelf: 'center',
   },
   chipRow: {
     paddingHorizontal: space.lg,
@@ -581,6 +650,20 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     color: colors.textSecondary,
     textAlign: 'center',
+  },
+  faqBtn: {
+    marginTop: 8,
+    minHeight: 42,
+    paddingHorizontal: 18,
+    borderRadius: radii.pill,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  faqBtnLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    color: colors.text,
   },
   dayWrap: {
     alignItems: 'center',

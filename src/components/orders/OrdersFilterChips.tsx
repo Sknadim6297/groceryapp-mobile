@@ -1,6 +1,6 @@
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { colors, fonts, radii, shadow, space } from '@/constants/theme';
+import { colors, fonts, radii, space } from '@/constants/theme';
 import type { OrdersFilterId } from '@/utils/orderListing';
 
 const FILTERS: { id: OrdersFilterId; label: string }[] = [
@@ -40,12 +40,10 @@ export function OrdersFilterChips({ value, onChange, counts }: OrdersFilterChips
               pressed && styles.pressed,
             ]}
             testID={`orders-filter-${filter.id}`}>
-            <Text style={[styles.chipLabel, selected && styles.chipLabelSelected]}>{filter.label}</Text>
-            {typeof count === 'number' ? (
-              <View style={[styles.countPill, selected && styles.countPillSelected]}>
-                <Text style={[styles.countLabel, selected && styles.countLabelSelected]}>{count}</Text>
-              </View>
-            ) : null}
+            <Text style={[styles.chipLabel, selected && styles.chipLabelSelected]}>
+              {filter.label}
+              {typeof count === 'number' ? ` ${count}` : ''}
+            </Text>
           </Pressable>
         );
       })}
@@ -65,21 +63,18 @@ const styles = StyleSheet.create({
     paddingRight: space.sm,
   },
   chip: {
-    minHeight: 40,
-    paddingLeft: 16,
-    paddingRight: 10,
+    minHeight: 34,
+    paddingHorizontal: 14,
     borderRadius: radii.pill,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.borderWarm,
     backgroundColor: colors.white,
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    ...shadow.soft,
+    justifyContent: 'center',
   },
   chipSelected: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primaryDark,
+    backgroundColor: colors.ink,
+    borderColor: colors.ink,
   },
   chipLabel: {
     fontFamily: fonts.semibold,
@@ -88,28 +83,7 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   chipLabelSelected: {
-    color: colors.text,
-  },
-  countPill: {
-    minWidth: 24,
-    height: 24,
-    paddingHorizontal: 7,
-    borderRadius: 12,
-    backgroundColor: colors.softBackground,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  countPillSelected: {
-    backgroundColor: colors.white,
-  },
-  countLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 11,
-    lineHeight: 14,
-    color: colors.textSecondary,
-  },
-  countLabelSelected: {
-    color: colors.primaryInk,
+    color: colors.white,
   },
   pressed: {
     opacity: 0.82,

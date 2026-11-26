@@ -14,6 +14,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { DrawerHeader } from "@/components/navigation/drawer/DrawerHeader";
 import { DrawerItem } from "@/components/navigation/drawer/DrawerItem";
+import { UI_PREVIEW_MODE } from "@/constants/preview";
 import { colors } from "@/constants/theme";
 import { useAuthFlow } from "@/context/AuthFlowContext";
 import { useAuthSession } from "@/context/AuthSessionContext";
@@ -25,7 +26,7 @@ import { useRememberedCustomer } from "@/context/RememberedCustomerContext";
 import { useSavedAddresses } from "@/context/SavedAddressesContext";
 import {
     isSideMenuItemActive,
-    sideMenuItems,
+    visibleSideMenuItems,
     type SideMenuItem,
 } from "@/navigation/sideMenuItems";
 import { clearDevTestSession, isDevOtpEnabled } from "@/services/devOtp";
@@ -53,7 +54,7 @@ export function SideMenu({ visible, onClose }: SideMenuProps) {
   const { clearDraft } = useProfileDraft();
   const { clearDelivery } = useDeliveryLocation();
   const { clearActiveBook } = useSavedAddresses();
-  const { clearActiveProfile } = useCustomerProfile();
+  const { profile, clearActiveProfile } = useCustomerProfile();
   const panelWidth = Math.min(300, Math.max(240, Math.round(width * 0.78)));
   const [translateX] = useState(() => new Animated.Value(-panelWidth));
   const [backdrop] = useState(() => new Animated.Value(0));
@@ -64,8 +65,13 @@ export function SideMenu({ visible, onClose }: SideMenuProps) {
     account,
     remembered,
   );
-  const name = registeredDisplayName(identity);
-  const phone = registeredDisplayPhone(identity);
+  const effectiveIdentity =
+    identity && profile?.name?.trim() && (!profile.mobile || profile.mobile === identity.mobile)
+      ? { ...identity, name: profile.name.trim() }
+      : identity;
+  const name = registeredDisplayName(effectiveIdentity);
+  const phone = registeredDisplayPhone(effectiveIdentity);
+  const menuItems = visibleSideMenuItems(UI_PREVIEW_MODE);
 
   if (visible && !mounted) {
     setMounted(true);
@@ -173,7 +179,7 @@ export function SideMenu({ visible, onClose }: SideMenuProps) {
             showsVerticalScrollIndicator={false}
             bounces={false}
           >
-            {sideMenuItems.map((item) => (
+            {menuItems.map((item) => (
               <DrawerItem
                 key={item.label}
                 label={item.label}

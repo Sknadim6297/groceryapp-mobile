@@ -47,8 +47,14 @@ export function filterOrders(orders: readonly CustomerOrder[], filter: OrdersFil
   }
 }
 
-export function orderItemCount(order: CustomerOrder): number {
-  return order.items.reduce((sum, item) => sum + Math.max(0, item.quantity), 0);
+export function orderItemCount(order: CustomerOrder & { itemCount?: number }): number {
+  const lineSum = order.items.reduce((sum, item) => sum + Math.max(0, item.quantity), 0);
+  if (lineSum > 0) {
+    return lineSum;
+  }
+  return typeof order.itemCount === 'number' && Number.isFinite(order.itemCount) && order.itemCount > 0
+    ? order.itemCount
+    : 0;
 }
 
 /**

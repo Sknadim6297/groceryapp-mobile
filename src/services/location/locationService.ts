@@ -8,67 +8,108 @@ import {
   googleReverseGeocode,
   isGoogleMapsApiConfigured,
 } from '@/services/location/googleMapsApi';
+import {
+  isCoarseDeliveryLocation,
+  nominatimReverseGeocode,
+} from '@/services/location/nominatimGeocode';
 import type { DeliveryLocation, LocationSearchResult } from '@/types/location';
 import {
+  addressFromGeocodedPlaces,
+  pickBestGeocodedPlace,
+  summarizeGeocodedPlaces,
+} from '@/utils/geocodedAddress';
+import {
+  approximateReasonOf,
   classifyGpsFix,
   fixAgeMs,
+  type ApproximateReason,
+  type GpsSampleOrigin,
   isFreshEnough,
+  isFreshFix,
   LOW_CONFIDENCE_ACCURACY_M,
+  MAX_ACCEPTABLE_FIX_AGE_MS,
   pickBestGpsSample,
   TARGET_ACCURACY_M,
   type GpsFixSample,
 } from '@/utils/gpsFixQuality';
 
-const LOCATE_TIMEOUT_MS = 18_000;
-const WATCH_IMPROVE_WINDOW_MS = 12_000;
+const ONESHOT_TIMEOUT_MS = 8_000;
+const WATCH_IMPROVE_WINDOW_MS = 10_000;
+const HIGHEST_FALLBACK_TIMEOUT_MS = 6_000;
+const REVERSE_TIMEOUT_MS = 10_000;
 const SEARCH_TIMEOUT_MS = 10_000;
 
-export type CurrentLocationOutcome =
-  | { status: 'ready'; location: DeliveryLocation }
-  /** Fix obtained, but Precise/Fine location permission is reduced or coarse. */
-  | { status: 'approximate-permission'; location: DeliveryLocation }
-  | { status: 'denied' }
-  | { status: 'services-off' }
-  | { status: 'timeout' }
-  | { status: 'unavailable' };
+export type { ApproximateReason, GpsSampleOrigin };
 
-export type ReverseGeocodeOutcome =
-  | { status: 'ready'; location: DeliveryLocation }
-  | { status: 'unavailable' };
-
-export type LocationDiagnostics = {
+/** Safe-to-display GPS diagnostics (coordinates of the customer's own device only, no keys). */
+export type GpsDiagnostics = {
+  at: number;
   permission: 'granted' | 'denied' | 'undetermined' | 'unknown';
-  precise: boolean;
-  servicesEnabled: boolean;
-  platform: string;
+  precise: boolean | null;
+  servicesEnabled: boolean | null;
+  gpsProvider: boolean | null;
+  networkProvider: boolean | null;
+  origin: GpsSampleOrigin | null;
   sampleCount: number;
-  bestAccuracyMeters: number | null;
-  bestAgeMs: number | null;
+  latitude: number | null;
+  longitude: number | null;
+  accuracyMeters: number | null;
+  timestamp: number | null;
+  ageMs: number | null;
+  fresh: boolean;
+  mocked: boolean;
   fixKind: DeliveryLocation['fixKind'] | null;
   note: string;
 };
 
-function addressFromPlace(place: Location.LocationGeocodedAddress): Pick<
-  DeliveryLocation,
-  'addressLine1' | 'locality' | 'city' | 'state' | 'postalCode' | 'country' | 'label'
-> | null {
-  const street = [place.streetNumber, place.street].filter(Boolean).join(' ');
-  const locality = place.district || place.name || place.subregion || '';
-  const addressLine1 = street || locality || place.city || '';
-  const city = place.city || place.subregion || '';
+export type ReverseGeocodeDiagnostics = {
+  at: number;
+  latitude: number;
+  longitude: number;
+  provider: 'android-geocoder' | 'google-proxy' | 'nominatim';
+  resultCount: number;
+  pickedIndex: number | null;
+  results: string[];
+  localityVerified: boolean;
+  address: string | null;
+  error?: string;
+};
 
-  if (!addressLine1 && !city) {
-    return null;
-  }
+export type CurrentLocationOutcome = (
+  | { status: 'ready'; location: DeliveryLocation }
+  /** Fix obtained, but it is not a verified precise position (coarse permission, cached, mocked…). */
+  | { status: 'approximate-permission'; location: DeliveryLocation; reason: ApproximateReason }
+  | { status: 'denied' }
+  | { status: 'services-off' }
+  | { status: 'timeout' }
+  | { status: 'unavailable' }
+) & { diagnostics: GpsDiagnostics; geocode?: ReverseGeocodeDiagnostics };
 
+export type ReverseGeocodeOutcome = (
+  | { status: 'ready'; location: DeliveryLocation }
+  | { status: 'unavailable' }
+) & { diagnostics?: ReverseGeocodeDiagnostics };
+
+function emptyDiagnostics(patch: Partial<GpsDiagnostics> = {}): GpsDiagnostics {
   return {
-    label: locality || city || 'Selected location',
-    addressLine1: addressLine1 || city,
-    locality: locality || undefined,
-    city: city || undefined,
-    state: place.region || undefined,
-    postalCode: place.postalCode || undefined,
-    country: place.country || undefined,
+    at: Date.now(),
+    permission: 'unknown',
+    precise: null,
+    servicesEnabled: null,
+    gpsProvider: null,
+    networkProvider: null,
+    origin: null,
+    sampleCount: 0,
+    latitude: null,
+    longitude: null,
+    accuracyMeters: null,
+    timestamp: null,
+    ageMs: null,
+    fresh: false,
+    mocked: false,
+    fixKind: null,
+    note: '',
+    ...patch,
   };
 }
 
@@ -119,13 +160,25 @@ export function isPreciseLocationGranted(permission: Location.LocationPermission
   return true;
 }
 
-export function logLocationDiagnostics(tag: string, diagnostics: LocationDiagnostics): void {
-  if (!__DEV__) {
-    return;
-  }
-  console.info(`[location:${tag}]`, diagnostics);
+
+function raceTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label}-timeout`)), ms);
+    }),
+  ]).finally(() => {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  });
 }
 
+/**
+ * Reverse geocode the EXACT coordinates given. The returned location always carries those
+ * coordinates; address text never moves the pin.
+ */
 export async function reverseGeocodeCoords(
   latitude: number,
   longitude: number,
@@ -135,51 +188,180 @@ export async function reverseGeocodeCoords(
     return { status: 'unavailable' };
   }
 
-  // Prefer Google Geocoding when configured (consistent across web + native).
+  // 1) Google Geocoding via backend proxy (when live).
   if (isGoogleMapsApiConfigured()) {
     const google = await googleReverseGeocode(latitude, longitude, source);
-    if (google) {
-      return { status: 'ready', location: google };
+    if (google && !isCoarseDeliveryLocation(google)) {
+      return {
+        status: 'ready',
+        location: { ...google, latitude, longitude },
+        diagnostics: {
+          at: Date.now(),
+          latitude,
+          longitude,
+          provider: 'google-proxy',
+          resultCount: 1,
+          pickedIndex: 0,
+          results: [formatDeliveryAddress(google)],
+          localityVerified: true,
+          address: formatDeliveryAddress(google),
+        },
+      };
     }
   }
 
-  try {
-    const places = await Location.reverseGeocodeAsync({ latitude, longitude });
-    const address = places[0] ? addressFromPlace(places[0]) : null;
-    if (!address) {
-      return {
-        status: 'ready',
-        location: withCoords(
-          {
-            label: 'Pinned location',
-            addressLine1: `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`,
-            fixKind: 'map-pin',
-          },
-          latitude,
-          longitude,
-          source,
-          true,
-        ),
-      };
-    }
+  // 2) OpenStreetMap Nominatim — road / neighbourhood when Google proxy is offline.
+  const osm = await nominatimReverseGeocode(latitude, longitude, source);
+  if (osm && !isCoarseDeliveryLocation(osm)) {
     return {
       status: 'ready',
-      location: withCoords(
-        { ...address, fixKind: source === 'map' ? 'map-pin' : undefined },
+      location: { ...osm, latitude, longitude },
+      diagnostics: {
+        at: Date.now(),
+        latitude,
+        longitude,
+        provider: 'nominatim',
+        resultCount: 1,
+        pickedIndex: 0,
+        results: [formatDeliveryAddress(osm)],
+        localityVerified: Boolean(osm.locality),
+        address: formatDeliveryAddress(osm),
+      },
+    };
+  }
+
+  const base: Omit<ReverseGeocodeDiagnostics, 'resultCount' | 'pickedIndex' | 'results' | 'localityVerified' | 'address'> = {
+    at: Date.now(),
+    latitude,
+    longitude,
+    provider: 'android-geocoder',
+  };
+
+  // 3) Device Android Geocoder (often city/PIN-only — keep as last resort).
+  try {
+    const places = await raceTimeout(
+      Location.reverseGeocodeAsync({ latitude, longitude }),
+      REVERSE_TIMEOUT_MS,
+      'reverse-geocode',
+    );
+    const address = addressFromGeocodedPlaces(places);
+    const picked = pickBestGeocodedPlace(places);
+    if (!address) {
+      if (osm) {
+        return {
+          status: 'ready',
+          location: { ...osm, latitude, longitude },
+          diagnostics: {
+            at: Date.now(),
+            latitude,
+            longitude,
+            provider: 'nominatim',
+            resultCount: 1,
+            pickedIndex: 0,
+            results: [formatDeliveryAddress(osm)],
+            localityVerified: Boolean(osm.locality),
+            address: formatDeliveryAddress(osm),
+          },
+        };
+      }
+      const fallback = withCoords(
+        {
+          label: 'Pinned location',
+          addressLine1: `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`,
+          fixKind: 'map-pin',
+        },
         latitude,
         longitude,
         source,
-      ),
+        true,
+      );
+      const diagnostics: ReverseGeocodeDiagnostics = {
+        ...base,
+        resultCount: places.length,
+        pickedIndex: null,
+        results: summarizeGeocodedPlaces(places),
+        localityVerified: false,
+        address: null,
+      };
+      return { status: 'ready', location: fallback, diagnostics };
+    }
+    const location = withCoords(
+      {
+        label: address.label,
+        addressLine1: address.addressLine1,
+        locality: address.locality,
+        city: address.city,
+        state: address.state,
+        postalCode: address.postalCode,
+        country: address.country,
+        fixKind: source === 'map' ? 'map-pin' : undefined,
+      },
+      latitude,
+      longitude,
+      source,
+      address.localityVerified ? undefined : true,
+    );
+
+    // Prefer OSM road/neighbourhood over a coarse Android city/PIN line.
+    if (isCoarseDeliveryLocation(location) && osm) {
+      return {
+        status: 'ready',
+        location: { ...osm, latitude, longitude },
+        diagnostics: {
+          at: Date.now(),
+          latitude,
+          longitude,
+          provider: 'nominatim',
+          resultCount: 1,
+          pickedIndex: 0,
+          results: [formatDeliveryAddress(osm)],
+          localityVerified: Boolean(osm.locality),
+          address: formatDeliveryAddress(osm),
+        },
+      };
+    }
+
+    const diagnostics: ReverseGeocodeDiagnostics = {
+      ...base,
+      resultCount: places.length,
+      pickedIndex: picked?.index ?? null,
+      results: summarizeGeocodedPlaces(places),
+      localityVerified: address.localityVerified,
+      address: formatDeliveryAddress(location),
     };
-  } catch {
-    return { status: 'unavailable' };
+    return { status: 'ready', location, diagnostics };
+  } catch (error) {
+    if (osm) {
+      return {
+        status: 'ready',
+        location: { ...osm, latitude, longitude },
+        diagnostics: {
+          at: Date.now(),
+          latitude,
+          longitude,
+          provider: 'nominatim',
+          resultCount: 1,
+          pickedIndex: 0,
+          results: [formatDeliveryAddress(osm)],
+          localityVerified: Boolean(osm.locality),
+          address: formatDeliveryAddress(osm),
+        },
+      };
+    }
+    const diagnostics: ReverseGeocodeDiagnostics = {
+      ...base,
+      resultCount: 0,
+      pickedIndex: null,
+      results: [],
+      localityVerified: false,
+      address: null,
+      error: error instanceof Error ? error.message : 'reverse-geocode-failed',
+    };
+    return { status: 'unavailable', diagnostics };
   }
 }
 
-function sampleFromPosition(
-  position: Location.LocationObject,
-  coarsePermission: boolean,
-): GpsFixSample {
+function sampleFromPosition(position: Location.LocationObject, coarsePermission: boolean): GpsFixSample {
   const accuracy = position.coords.accuracy;
   return {
     latitude: position.coords.latitude,
@@ -187,150 +369,176 @@ function sampleFromPosition(
     accuracyMeters: typeof accuracy === 'number' && Number.isFinite(accuracy) ? accuracy : null,
     timestamp: position.timestamp,
     coarsePermission,
+    mocked: position.mocked === true,
   };
 }
 
-/**
- * Watch GPS briefly so accuracy can improve; never silently accept stale last-known as exact.
- */
-async function acquireBestPosition(coarsePermission: boolean): Promise<{
+type Acquired = {
   sample: GpsFixSample;
-  fromWatch: boolean;
-  fromLastKnown: boolean;
+  origin: GpsSampleOrigin;
   sampleCount: number;
-} | null> {
-  const samples: GpsFixSample[] = [];
-  const cleanup = { stop: () => undefined as void };
+};
 
-  const push = (position: Location.LocationObject) => {
+type AcquireOptions = {
+  /** Stop GPS work as soon as the screen goes away. */
+  isCancelled?: () => boolean;
+};
+
+/**
+ * Fresh fix first: one-shot BestForNavigation, then a short watch so accuracy can improve,
+ * `Highest` as a fallback when the watch cannot start, and last-known ONLY as a flagged cached
+ * position. No continuous tracking: every subscription is removed before returning.
+ */
+async function acquireBestPosition(coarsePermission: boolean, options: AcquireOptions): Promise<Acquired | null> {
+  const cancelled = () => options.isCancelled?.() === true;
+  const entries: { sample: GpsFixSample; origin: GpsSampleOrigin }[] = [];
+
+  const push = (position: Location.LocationObject, origin: GpsSampleOrigin) => {
     const sample = sampleFromPosition(position, coarsePermission);
     if (isFreshEnough(sample)) {
-      samples.push(sample);
+      entries.push({ sample, origin });
     }
+  };
+  const bestEntry = () => {
+    const best = pickBestGpsSample(entries.map((entry) => entry.sample));
+    return best ? (entries.find((entry) => entry.sample === best) ?? null) : null;
+  };
+  const isGoodEnough = () => {
+    const best = bestEntry()?.sample;
+    return Boolean(
+      best &&
+        !coarsePermission &&
+        typeof best.accuracyMeters === 'number' &&
+        best.accuracyMeters <= TARGET_ACCURACY_M &&
+        isFreshFix(best),
+    );
   };
 
   try {
-    // Seed with a one-shot request (may return network/Wi‑Fi quickly).
-    try {
-      const once = await Promise.race([
+    push(
+      await raceTimeout(
         Location.getCurrentPositionAsync({
           accuracy: Location.Accuracy.BestForNavigation,
           mayShowUserSettingsDialog: true,
         }),
-        new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error('oneshot-timeout')), 8_000);
-        }),
-      ]);
-      push(once);
-    } catch {
-      // Continue into watch window.
-    }
+        ONESHOT_TIMEOUT_MS,
+        'oneshot',
+      ),
+      'oneshot',
+    );
+  } catch {
+    // Continue into the watch window.
+  }
+  if (cancelled()) {
+    return null;
+  }
 
-    let settled = false;
-    let aborted = false;
-
-    const watchPromise = new Promise<void>((resolve) => {
+  if (!isGoodEnough()) {
+    const watchStarted = await new Promise<boolean>((resolve) => {
+      let done = false;
+      let started = false;
+      let subscription: Location.LocationSubscription | null = null;
       const finish = () => {
-        if (settled) {
+        if (done) {
           return;
         }
-        settled = true;
-        resolve();
+        done = true;
+        clearTimeout(timer);
+        clearInterval(poll);
+        try {
+          subscription?.remove();
+        } catch {
+          // Already removed.
+        }
+        resolve(started);
       };
       const timer = setTimeout(finish, WATCH_IMPROVE_WINDOW_MS);
-      void Location.watchPositionAsync(
+      const poll = setInterval(() => {
+        if (cancelled()) {
+          finish();
+        }
+      }, 250);
+      Location.watchPositionAsync(
         {
           accuracy: Location.Accuracy.BestForNavigation,
           timeInterval: 1000,
-          distanceInterval: 1,
+          distanceInterval: 0,
           mayShowUserSettingsDialog: true,
         },
         (position) => {
-          if (aborted) {
+          if (done) {
             return;
           }
-          push(position);
-          const best = pickBestGpsSample(samples);
-          if (
-            best &&
-            typeof best.accuracyMeters === 'number' &&
-            best.accuracyMeters <= TARGET_ACCURACY_M &&
-            !best.coarsePermission
-          ) {
-            clearTimeout(timer);
+          push(position, 'watch');
+          if (isGoodEnough()) {
             finish();
           }
         },
       )
         .then((sub) => {
-          cleanup.stop = () => {
+          started = true;
+          subscription = sub;
+          if (done) {
             try {
               sub.remove();
             } catch {
-              // Subscription may already be removed.
+              // Already removed.
             }
-          };
-          // Race timeout can finish before the subscription resolves — stop immediately.
-          if (settled || aborted) {
-            cleanup.stop();
           }
         })
-        .catch(() => {
-          clearTimeout(timer);
-          finish();
-        });
+        .catch(() => finish());
     });
 
-    await Promise.race([
-      watchPromise,
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, LOCATE_TIMEOUT_MS);
-      }),
-    ]);
-    aborted = true;
-    settled = true;
-  } finally {
-    cleanup.stop();
-  }
-
-  const bestWatched = pickBestGpsSample(samples);
-  if (bestWatched) {
-    return {
-      sample: bestWatched,
-      fromWatch: samples.length > 1,
-      fromLastKnown: false,
-      sampleCount: samples.length,
-    };
-  }
-
-  // Last-known is never "verified current" — only a last-resort approximate seed.
-  const last = await Location.getLastKnownPositionAsync({
-    maxAge: MAX_ACCEPTABLE_FIX_AGE_MS_LOCAL,
-    requiredAccuracy: LOW_CONFIDENCE_ACCURACY_M * 5,
-  });
-  if (last) {
-    const sample = sampleFromPosition(last, coarsePermission);
-    if (isFreshEnough(sample)) {
-      return {
-        sample,
-        fromWatch: false,
-        fromLastKnown: true,
-        sampleCount: samples.length,
-      };
+    if (!watchStarted && !cancelled() && !isGoodEnough()) {
+      try {
+        push(
+          await raceTimeout(
+            Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest }),
+            HIGHEST_FALLBACK_TIMEOUT_MS,
+            'highest',
+          ),
+          'highest-fallback',
+        );
+      } catch {
+        // Fall through to last-known.
+      }
     }
   }
+  if (cancelled()) {
+    return null;
+  }
 
+  const best = bestEntry();
+  if (best) {
+    return { sample: best.sample, origin: best.origin, sampleCount: entries.length };
+  }
+
+  // Last-known is never a fresh fix — only a flagged, recent cached position.
+  try {
+    const last = await Location.getLastKnownPositionAsync({
+      maxAge: MAX_ACCEPTABLE_FIX_AGE_MS,
+      requiredAccuracy: LOW_CONFIDENCE_ACCURACY_M * 5,
+    });
+    if (last) {
+      const sample = sampleFromPosition(last, coarsePermission);
+      if (isFreshEnough(sample)) {
+        return { sample, origin: 'last-known', sampleCount: entries.length };
+      }
+    }
+  } catch {
+    // No cached position.
+  }
   return null;
 }
 
-// Local alias so the helper file stays the source of truth for age policy.
-const MAX_ACCEPTABLE_FIX_AGE_MS_LOCAL = 45_000;
-
 async function buildGpsLocation(
-  sample: GpsFixSample,
-  options: { fromWatch: boolean; fromLastKnown: boolean },
-): Promise<DeliveryLocation> {
-  const classified = classifyGpsFix(sample, options);
+  acquired: Acquired,
+): Promise<{ location: DeliveryLocation; geocode?: ReverseGeocodeDiagnostics }> {
+  const { sample, origin } = acquired;
+  const classified = classifyGpsFix(sample, {
+    fromWatch: origin === 'watch',
+    fromLastKnown: origin === 'last-known',
+  });
   const reversed = await reverseGeocodeCoords(sample.latitude, sample.longitude, 'gps');
   const base =
     reversed.status === 'ready'
@@ -362,131 +570,150 @@ async function buildGpsLocation(
       : null;
 
   return {
-    ...base,
-    id: 'gps',
-    label: 'Current location',
-    source: 'gps',
-    // Always keep the raw GPS numbers — never replace with geocoded approximations.
-    latitude: sample.latitude,
-    longitude: sample.longitude,
-    accuracyMeters: sample.accuracyMeters ?? undefined,
-    fixAgeMs: fixAgeMs(sample.timestamp),
-    fixKind: webBrowser?.fixKind ?? classified.kind,
-    fixNote: webBrowser?.fixNote ?? classified.reason,
-    approximate:
-      webBrowser?.approximate ||
-      classified.approximate ||
-      base.approximate ||
-      reversed.status !== 'ready',
+    geocode: reversed.diagnostics,
+    location: {
+      ...base,
+      id: 'gps',
+      label: 'Current location',
+      source: 'gps',
+      // Always the raw GPS numbers — never replaced by geocoded approximations.
+      latitude: sample.latitude,
+      longitude: sample.longitude,
+      accuracyMeters: sample.accuracyMeters ?? undefined,
+      fixAgeMs: fixAgeMs(sample.timestamp),
+      fixKind: webBrowser?.fixKind ?? classified.kind,
+      fixNote: webBrowser?.fixNote ?? classified.reason,
+      approximate: webBrowser?.approximate || classified.approximate || base.approximate || reversed.status !== 'ready',
+    },
   };
 }
 
-export async function readCurrentLocation(): Promise<CurrentLocationOutcome> {
+export async function readCurrentLocation(options: AcquireOptions = {}): Promise<CurrentLocationOutcome> {
   let servicesEnabled = false;
   try {
     servicesEnabled = await Location.hasServicesEnabledAsync();
-    if (!servicesEnabled) {
-      logLocationDiagnostics('services-off', {
-        permission: 'unknown',
-        precise: false,
-        servicesEnabled: false,
-        platform: Platform.OS,
-        sampleCount: 0,
-        bestAccuracyMeters: null,
-        bestAgeMs: null,
-        fixKind: null,
-        note: 'Device location services are off.',
-      });
-      return { status: 'services-off' };
-    }
   } catch {
-    return { status: 'unavailable' };
+    return { status: 'unavailable', diagnostics: emptyDiagnostics({ note: 'Could not read location services state.' }) };
+  }
+  if (!servicesEnabled) {
+    const diagnostics = emptyDiagnostics({ servicesEnabled: false, note: 'Device location services are off.' });
+    return { status: 'services-off', diagnostics };
   }
 
-  if (Platform.OS === 'android') {
-    try {
-      await Location.enableNetworkProviderAsync();
-    } catch {
-      // User dismissed improved-accuracy dialog.
-    }
+  let permission: Location.LocationPermissionResponse;
+  try {
+    // On Android 12+ this also offers the "Precise" upgrade when only Approximate was granted.
+    permission = await Location.requestForegroundPermissionsAsync();
+  } catch {
+    return { status: 'unavailable', diagnostics: emptyDiagnostics({ servicesEnabled, note: 'Permission request failed.' }) };
   }
-
-  const permission = await Location.requestForegroundPermissionsAsync();
   if (permission.status !== 'granted') {
-    logLocationDiagnostics('denied', {
-      permission: 'denied',
-      precise: false,
+    const diagnostics = emptyDiagnostics({
+      permission: permission.status === 'undetermined' ? 'undetermined' : 'denied',
       servicesEnabled,
-      platform: Platform.OS,
-      sampleCount: 0,
-      bestAccuracyMeters: null,
-      bestAgeMs: null,
-      fixKind: null,
       note: 'Foreground location permission denied.',
     });
-    return { status: 'denied' };
+    return { status: 'denied', diagnostics };
   }
-
   const precise = isPreciseLocationGranted(permission);
 
+  let gpsProvider: boolean | null = null;
+  let networkProvider: boolean | null = null;
+  if (Platform.OS === 'android') {
+    try {
+      // Google Play "improve location accuracy" (Wi‑Fi + cell assisted) — needs permission first.
+      await Location.enableNetworkProviderAsync();
+    } catch {
+      // Dismissed: GPS alone still works, just slower indoors.
+    }
+    try {
+      const status = await Location.getProviderStatusAsync();
+      gpsProvider = status.gpsAvailable ?? null;
+      networkProvider = status.networkAvailable ?? null;
+    } catch {
+      // Provider status is diagnostics only.
+    }
+  }
+
+  const common = { permission: 'granted' as const, precise, servicesEnabled, gpsProvider, networkProvider };
+
   try {
-    const acquired = await acquireBestPosition(!precise);
+    const acquired = await acquireBestPosition(!precise, options);
+    if (options.isCancelled?.()) {
+      return { status: 'unavailable', diagnostics: emptyDiagnostics({ ...common, note: 'Cancelled.' }) };
+    }
     if (!acquired) {
-      logLocationDiagnostics('timeout', {
-        permission: 'granted',
-        precise,
-        servicesEnabled,
-        platform: Platform.OS,
-        sampleCount: 0,
-        bestAccuracyMeters: null,
-        bestAgeMs: null,
-        fixKind: null,
-        note: 'No usable GPS sample within the acquisition window.',
+      const diagnostics = emptyDiagnostics({
+        ...common,
+        note: 'No usable GPS sample within the acquisition window (no fallback location used).',
       });
-      return { status: 'timeout' };
+      return { status: 'timeout', diagnostics };
     }
 
-    const location = await buildGpsLocation(acquired.sample, {
-      fromWatch: acquired.fromWatch,
-      fromLastKnown: acquired.fromLastKnown,
-    });
-
-    logLocationDiagnostics('ready', {
-      permission: 'granted',
-      precise,
-      servicesEnabled,
-      platform: Platform.OS,
+    const { location, geocode } = await buildGpsLocation(acquired);
+    const diagnostics = emptyDiagnostics({
+      ...common,
+      origin: acquired.origin,
       sampleCount: acquired.sampleCount,
-      bestAccuracyMeters: location.accuracyMeters ?? null,
-      bestAgeMs: location.fixAgeMs ?? null,
+      latitude: acquired.sample.latitude,
+      longitude: acquired.sample.longitude,
+      accuracyMeters: acquired.sample.accuracyMeters,
+      timestamp: acquired.sample.timestamp,
+      ageMs: fixAgeMs(acquired.sample.timestamp),
+      fresh: acquired.origin !== 'last-known' && isFreshFix(acquired.sample),
+      mocked: acquired.sample.mocked === true,
       fixKind: location.fixKind ?? null,
       note: location.fixNote ?? '',
     });
 
-    if (!precise || location.fixKind === 'network-or-coarse' || location.fixKind === 'last-known') {
-      return { status: 'approximate-permission', location };
+    const reason = approximateReasonOf({
+      precise,
+      sample: acquired.sample,
+      origin: acquired.origin,
+      fixKind: location.fixKind,
+    });
+    if (reason) {
+      return { status: 'approximate-permission', location, reason, diagnostics, geocode };
     }
-
-    return { status: 'ready', location };
+    return { status: 'ready', location, diagnostics, geocode };
   } catch (error) {
+    const diagnostics = emptyDiagnostics({
+      ...common,
+      note: error instanceof Error ? error.message : 'Location read failed.',
+    });
     if (error instanceof Error && error.message.includes('timeout')) {
-      return { status: 'timeout' };
+      return { status: 'timeout', diagnostics };
     }
-    return { status: 'unavailable' };
+    return { status: 'unavailable', diagnostics };
   }
 }
 
 /**
  * Forward search: Google Places Autocomplete → Geocoding → OS geocode → local catalog.
  */
+export type DeliverySearchOutcome = {
+  results: LocationSearchResult[];
+  /** True when the on-device geocoder failed (offline / unavailable) and nothing else matched. */
+  failed: boolean;
+};
+
 export async function searchDeliveryLocations(
   query: string,
   bias?: { latitude: number; longitude: number },
 ): Promise<LocationSearchResult[]> {
+  return (await searchDeliveryLocationsDetailed(query, bias)).results;
+}
+
+/** Same search, but reports a failed lookup so the UI can show an error instead of "no results". */
+export async function searchDeliveryLocationsDetailed(
+  query: string,
+  bias?: { latitude: number; longitude: number },
+): Promise<DeliverySearchOutcome> {
   const trimmed = query.trim();
   if (trimmed.length < 2) {
-    return [];
+    return { results: [], failed: false };
   }
+  let deviceGeocodeFailed = false;
 
   const needle = trimmed.toLowerCase();
   const localHits: LocationSearchResult[] = referenceLocations
@@ -560,7 +787,8 @@ export async function searchDeliveryLocations(
       }
       remote = resolved;
     } catch {
-      // OS geocode unavailable (web / timeout / denied). Local catalog may still match.
+      // OS geocode unavailable (offline / timeout / denied). Local catalog may still match.
+      deviceGeocodeFailed = true;
     }
   }
 
@@ -574,5 +802,5 @@ export async function searchDeliveryLocations(
     seen.add(key);
     merged.push(item);
   }
-  return merged;
+  return { results: merged, failed: deviceGeocodeFailed && merged.length === 0 };
 }

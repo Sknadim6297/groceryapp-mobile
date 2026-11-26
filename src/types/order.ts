@@ -35,6 +35,33 @@ export type OrderEta = {
   unit: string;
 };
 
+/** Delivery pin captured when the customer confirmed the address on the map. */
+export type DeliveryCoordinates = {
+  latitude: number;
+  longitude: number;
+};
+
+/**
+ * Customer-confirmed delivery data for the delivery partner's app.
+ * Built from the confirmed address only — never from live tracking or guesses.
+ */
+export type DeliveryHandoff = {
+  latitude: number;
+  longitude: number;
+  fullAddress: string;
+  houseNumber?: string;
+  buildingStreet?: string;
+  landmark?: string;
+  instructions?: string;
+  /** True when the customer pressed Set Delivery Location after reviewing the address. */
+  addressConfirmed: boolean;
+  coordinateSource: 'gps' | 'map' | 'search' | 'manual' | 'saved';
+  /** Reported GPS accuracy radius (m) when the pin came from GPS and was not moved. */
+  accuracyMeters?: number;
+  /** Opens Google Maps directions to the pin. */
+  navigationUrl: string;
+};
+
 /** A placed order from a real order source. Fields are omitted when that source has not provided them. */
 export type CustomerOrder = {
   id: string;
@@ -51,6 +78,10 @@ export type CustomerOrder = {
   eta?: OrderEta;
   addressTitle: string;
   addressLine: string;
+  /** Exact delivery pin when the customer's selected address had one. Drives the tracking map. */
+  deliveryCoordinates?: DeliveryCoordinates;
+  /** Full delivery details for the driver app (pin, address, house/building, landmark, instructions). */
+  deliveryHandoff?: DeliveryHandoff;
   items: OrderLine[];
   partner?: DeliveryPartner;
   offer?: OrderOffer;

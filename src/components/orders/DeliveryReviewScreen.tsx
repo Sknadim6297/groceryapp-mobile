@@ -18,8 +18,8 @@ import { ProductStarRating } from '@/components/product/ProductStarRating';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { useToast } from '@/components/ui/AppToast';
+import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
-import { PlaceholderScreen } from '@/components/ui/PlaceholderScreen';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
@@ -62,6 +62,12 @@ export function DeliveryReviewScreen() {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      if (!UI_PREVIEW_MODE) {
+        if (!cancelled) {
+          setHydrated(true);
+        }
+        return;
+      }
       if (Platform.OS !== 'web') {
         await activateDeviceDeliveryReviewStore();
       }
@@ -88,6 +94,10 @@ export function DeliveryReviewScreen() {
   }, []);
 
   async function submit() {
+    if (!UI_PREVIEW_MODE) {
+      showToast('info', 'Delivery review API is pending backend integration.');
+      return;
+    }
     if (submitting || alreadySubmitted) {
       return;
     }
@@ -121,16 +131,6 @@ export function DeliveryReviewScreen() {
     }
   }
 
-  if (!UI_PREVIEW_MODE && !order) {
-    return (
-      <PlaceholderScreen
-        title="Delivery Review"
-        message="Delivery reviews are available after a live delivered order is connected."
-        withHeader
-      />
-    );
-  }
-
   const itemCount = order ? orderItemCount(order) : 0;
   const orderTotal =
     order && 'total' in order && typeof order.total === 'number'
@@ -139,9 +139,10 @@ export function DeliveryReviewScreen() {
         ? order.totalAmount
         : null;
   const totalLabel = orderTotal != null ? formatRupee(orderTotal) : null;
+  const canEdit = UI_PREVIEW_MODE && !alreadySubmitted && hydrated;
 
   return (
-    <View style={styles.screen}>
+    <View style={styles.screen} testID="delivery-review-screen">
       <LinearGradient
         colors={['#FEF9C3', colors.warmBackground, colors.warmBackground]}
         locations={[0, 0.28, 1]}
@@ -162,6 +163,15 @@ export function DeliveryReviewScreen() {
           contentContainerStyle={[styles.content, { width: contentWidth, paddingBottom: 20 }]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}>
+          {!UI_PREVIEW_MODE ? (
+            <BackendStatusBanner
+              title="Delivery Rating Backend Pending"
+              badgeLabel="Coming Soon"
+              icon="star"
+              message="A server API for submitting delivery partner ratings is not published yet. Submission is disabled until backend support is connected."
+            />
+          ) : null}
+
           <View style={styles.card}>
             <View style={styles.heroArt}>
               <View style={styles.heroArc} />
@@ -194,7 +204,7 @@ export function DeliveryReviewScreen() {
               <ProductStarRating
                 rating={rating}
                 size={36}
-                interactive={!alreadySubmitted}
+                interactive={canEdit}
                 onChange={(value) => {
                   setRating(value);
                   setError(null);
@@ -210,9 +220,10 @@ export function DeliveryReviewScreen() {
                     <Pressable
                       key={tag}
                       accessibilityRole="button"
-                      accessibilityState={{ selected: on }}
+                      accessibilityState={{ selected: on, disabled: !canEdit }}
+                      disabled={!canEdit}
                       onPress={() => toggleTag(tag)}
-                      style={[styles.tag, on && styles.tagOn]}>
+                      style={[styles.tag, on && styles.tagOn, !canEdit && styles.inputDisabled]}>
                       <Text style={[styles.tagLabel, on && styles.tagLabelOn]}>{tag}</Text>
                     </Pressable>
                   );
@@ -223,11 +234,11 @@ export function DeliveryReviewScreen() {
             <TextInput
               value={body}
               onChangeText={setBody}
-              editable={!alreadySubmitted && hydrated}
-              placeholder="Write a Review"
+              editable={canEdit}
+              placeholder={UI_PREVIEW_MODE ? 'Write a Review' : 'Review submission unavailable (backend pending)'}
               placeholderTextColor={colors.textSecondary}
               multiline
-              style={[styles.input, alreadySubmitted && styles.inputDisabled]}
+              style={[styles.input, !canEdit && styles.inputDisabled]}
               accessibilityLabel="Delivery review text"
             />
 
@@ -251,10 +262,10 @@ export function DeliveryReviewScreen() {
             />
           ) : (
             <PrimaryButton
-              label="Submit"
+              label={UI_PREVIEW_MODE ? 'Submit' : 'Submit Unavailable (Backend Pending)'}
               showArrow={false}
               loading={submitting || !hydrated}
-              disabled={!hydrated || !orderId}
+              disabled={!UI_PREVIEW_MODE || !hydrated || !orderId}
               onPress={() => void submit()}
               accessibilityLabel="Submit delivery review"
             />
@@ -280,6 +291,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     paddingHorizontal: homeLayout.gutter,
     paddingTop: space.sm,
+    gap: 12,
   },
   card: {
     backgroundColor: colors.white,
@@ -406,7 +418,7 @@ const styles = StyleSheet.create({
     textAlignVertical: 'top',
   },
   inputDisabled: {
-    opacity: 0.85,
+    opacity: 0.6,
   },
   savedNote: {
     fontFamily: fonts.medium,

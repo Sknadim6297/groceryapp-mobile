@@ -1,12 +1,14 @@
-import { Redirect, useLocalSearchParams } from 'expo-router';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CatalogImage } from '@/components/home/CatalogImage';
 import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
+import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
+import { BRAND_NAME } from '@/constants/brand';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
-import { colors, fonts, homeLayout } from '@/constants/theme';
+import { colors, fonts, homeLayout, radii } from '@/constants/theme';
 import { findDemoStore } from '@/data/demoStores';
 
 function firstParam(value: string | string[] | undefined) {
@@ -20,7 +22,37 @@ export default function StoreDetailsScreen() {
   const store = findDemoStore(storeId);
 
   if (!UI_PREVIEW_MODE) {
-    return <Redirect href="/stores" />;
+    return (
+      <View style={styles.screen} testID="store-details-screen">
+        <AppScreenHeader title="Store details" fallbackHref="/stores" />
+        <ScrollView contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 20) }]}>
+          <BackendStatusBanner
+            title="Store Details Pending"
+            badgeLabel="Coming Soon"
+            icon="stores"
+            message="Individual store branch profiles, opening hours, and pickup details await a published stores backend API."
+          />
+          <View style={styles.card}>
+            <Text style={styles.title}>{BRAND_NAME}</Text>
+            <Text style={styles.meta}>
+              {storeId ? `Requested store reference: ${storeId}` : 'Primary grocery storefront'}
+            </Text>
+            <Text style={styles.body}>
+              Store-specific inventory, hours, and branch contact numbers will appear here once multi-store endpoints are available.
+            </Text>
+            <View style={styles.actions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Back to Stores"
+                onPress={() => router.replace('/stores')}
+                style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}>
+                <Text style={styles.actionBtnLabel}>Back to Stores</Text>
+              </Pressable>
+            </View>
+          </View>
+        </ScrollView>
+      </View>
+    );
   }
 
   return (
@@ -87,4 +119,22 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     color: colors.text,
   },
+  actions: {
+    paddingHorizontal: 14,
+    paddingBottom: 14,
+  },
+  actionBtn: {
+    minHeight: 44,
+    borderRadius: radii.pill,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+  },
+  actionBtnLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 14,
+    color: colors.text,
+  },
+  pressed: { opacity: 0.85 },
 });

@@ -13,7 +13,6 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { CatalogBreadcrumb } from '@/components/catalog/CatalogBreadcrumb';
 import { CatalogSearchField } from '@/components/catalog/CatalogSearchField';
 import { ProductFilterSortBar } from '@/components/catalog/ProductFilterSortBar';
 import { ProductFiltersSheet } from '@/components/catalog/ProductFiltersSheet';
@@ -23,20 +22,19 @@ import { CatalogImage } from '@/components/home/CatalogImage';
 import { ProductCard } from '@/components/home/ProductCard';
 import { SearchSuggestions } from '@/components/home/SearchSuggestions';
 import type { SearchSuggestion } from '@/data/searchSuggestions';
-import { SideMenu } from '@/components/home/SideMenu';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { CatalogSoftErrorBanner } from '@/components/ui/CatalogSoftErrorBanner';
 import { CatalogStatusPanel } from '@/components/ui/CatalogStatusPanel';
 import { ShopCatalogSkeleton } from '@/components/ui/LoadingSkeleton';
-import { colors, fonts, homeLayout } from '@/constants/theme';
+import { colors, fonts, homeLayout, shadow } from '@/constants/theme';
 import { contentColumnWidth } from '@/utils/contentWidth';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { useCatalog } from '@/context/CatalogContext';
 import { useRecentSearches } from '@/context/RecentSearchesContext';
+import { profileRoutes } from '@/navigation/profileRoutes';
 import { buildReviewSummary, previewReviewsForProduct } from '@/data/productReviews';
 import type { ShopShelf } from '@/data/shopCatalog';
-import { resolveParentIdForCategory } from '@/data/subcategoryCatalog';
 import { useKeyboardOverlap } from '@/hooks/useKeyboardOverlap';
 import { useProductListingControls } from '@/hooks/useProductListingControls';
 import type { ProductFiltersState, ProductSortId } from '@/types/productFilters';
@@ -142,7 +140,7 @@ export default function ShopScreen() {
   const [seenRequest, setSeenRequest] = useState(requested);
   const [draftQuery, setDraftQuery] = useState<string | null>(null);
   const [seenQuery, setSeenQuery] = useState(routeQuery);
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(routeQuery.trim().length > 0);
   const [retrying, setRetrying] = useState(false);
   const listRef = useRef<{ scrollToOffset: (options: { offset: number; animated?: boolean }) => void } | null>(null);
 
@@ -166,6 +164,9 @@ export default function ShopScreen() {
   if (routeQuery !== seenQuery) {
     setSeenQuery(routeQuery);
     setDraftQuery(null);
+    if (routeQuery.trim().length > 0) {
+      setSearchOpen(true);
+    }
   }
 
   const query = draftQuery ?? routeQuery;
@@ -433,76 +434,48 @@ export default function ShopScreen() {
     });
   }
 
-  function openParentSubcategories() {
-    const parentId = resolveParentIdForCategory(active?.id);
-    if (parentId) {
-      router.push({ pathname: '/category/[id]', params: { id: parentId } });
-      return;
-    }
-    if (router.canGoBack()) {
-      router.back();
-      return;
-    }
-    router.replace('/home');
-  }
-
   const count = products.length;
   const title = brandFilterActive
     ? `${brandDisplayName} Products`
     : matchedShelf?.name ??
       active?.name ??
       (categoryInvalid ? 'Category unavailable' : categoryEmpty ? routeSubName || 'Category' : 'Shop');
-
+  const headerTitle =
+    routeParentName && !brandFilterActive && !matchedShelf
+      ? routeParentName
+      : routeParentName && hasExplicitBrowse
+        ? routeParentName
+        : title;
   return (
     <View style={styles.screen}>
       <View style={[styles.column, { width: contentWidth }]}>
         <AppScreenHeader
-          title="Shop"
+          title={headerTitle}
           fallbackHref="/home"
           titleWeight="semibold"
           right={
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Menu"
-              accessibilityState={{ expanded: menuOpen }}
-              onPress={() => setMenuOpen(true)}
-              style={({ pressed }) => [styles.menuButton, pressed && styles.pressed]}
-              testID="shop-menu">
-              <AppIcon name="menu" color={colors.text} size={22} />
-            </Pressable>
+            <View style={styles.headerActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={searchOpen ? 'Hide search' : 'Search'}
+                onPress={() => setSearchOpen((open) => !open)}
+                style={({ pressed }) => [styles.menuButton, pressed && styles.pressed]}
+                testID="shop-search-toggle">
+                <AppIcon name="search" color={colors.text} size={22} />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Wishlist"
+                onPress={() => router.push(profileRoutes.wishlist)}
+                style={({ pressed }) => [styles.menuButton, pressed && styles.pressed]}
+                testID="shop-wishlist">
+                <AppIcon name="heart" color={colors.text} size={22} />
+              </Pressable>
+            </View>
           }
         />
 
         <View style={styles.chrome}>
-          <CatalogBreadcrumb
-            crumbs={[
-              {
-                label: 'Shop',
-                onPress: () =>
-                  router.setParams({
-                    category: undefined,
-                    parent: undefined,
-                    sub: undefined,
-                    brand: undefined,
-                    q: undefined,
-                    sort: undefined,
-                    filters: undefined,
-                  }),
-              },
-              {
-                label: title,
-                onPress: brandFilterActive
-                  ? () =>
-                      router.setParams({
-                        brand: undefined,
-                        category: undefined,
-                        parent: undefined,
-                        sub: undefined,
-                      })
-                  : openParentSubcategories,
-              },
-            ]}
-          />
           {liveEnabled && message && catalogProducts.length > 0 ? (
             <CatalogSoftErrorBanner
               message={message}
@@ -510,15 +483,17 @@ export default function ShopScreen() {
               retrying={retrying || refreshing}
             />
           ) : null}
-          <CatalogSearchField
-            value={query}
-            onChange={setDraftQuery}
-            onSubmit={commitSearch}
-            placeholder={`Search in ${title}`}
-            accessibilityLabel="Search products"
-            testID="shop-search-input"
-          />
-          {needle.length === 0 ? (
+          {searchOpen ? (
+            <CatalogSearchField
+              value={query}
+              onChange={setDraftQuery}
+              onSubmit={commitSearch}
+              placeholder={`Search in ${headerTitle}`}
+              accessibilityLabel="Search products"
+              testID="shop-search-input"
+            />
+          ) : null}
+          {searchOpen && needle.length === 0 ? (
             <RecentSearchChips
               queries={recentQueries}
               onSelect={(q) => commitSearch(q)}
@@ -527,6 +502,7 @@ export default function ShopScreen() {
             />
           ) : null}
           <ProductFilterSortBar
+            variant="combined"
             sort={listing.sort}
             activeFilterCount={listing.activeFilterCount}
             onOpenFilters={listing.openFilters}
@@ -707,7 +683,6 @@ export default function ShopScreen() {
           </View>
         )}
       </View>
-      <SideMenu visible={menuOpen} onClose={() => setMenuOpen(false)} />
       <ProductFiltersSheet
         visible={listing.filtersOpen}
         applied={listing.filters}
@@ -738,9 +713,9 @@ function ShelfButton({ shelf, selected, onPress }: { shelf: ShopShelf; selected:
       style={({ pressed }) => [styles.shelf, selected && styles.shelfSelected, pressed && styles.pressed]}
       testID={`shop-shelf-${shelf.id}`}>
       <View style={[styles.shelfPlate, selected && styles.shelfPlateSelected]}>
-        <CatalogImage source={shelf.image} style={styles.shelfImage} contentFit="contain" />
+        <CatalogImage source={shelf.image} style={styles.shelfImage} contentFit="cover" />
       </View>
-      <Text numberOfLines={3} maxFontSizeMultiplier={1.15} style={[styles.shelfLabel, selected && styles.shelfLabelSelected]}>
+      <Text numberOfLines={2} maxFontSizeMultiplier={1.15} style={[styles.shelfLabel, selected && styles.shelfLabelSelected]}>
         {shelf.name}
       </Text>
     </Pressable>
@@ -763,9 +738,14 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
     backgroundColor: colors.white,
+    gap: 8,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   menuButton: {
-    width: 44,
+    width: 40,
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
@@ -783,50 +763,51 @@ const styles = StyleSheet.create({
   },
   sidebar: {
     flexGrow: 0,
-    backgroundColor: '#F7F7F8',
+    backgroundColor: '#F3F4F6',
     borderRightWidth: StyleSheet.hairlineWidth,
     borderRightColor: '#E5E7EB',
   },
   sidebarContent: {
-    paddingTop: 6,
+    paddingTop: 8,
     paddingBottom: 12,
-    gap: 2,
+    gap: 4,
   },
   shelf: {
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
     marginHorizontal: 6,
-    paddingVertical: 8,
+    paddingVertical: 10,
     paddingHorizontal: 4,
-    borderRadius: 14,
+    borderRadius: 16,
     minHeight: 44,
   },
   shelfSelected: {
-    backgroundColor: colors.cream,
+    backgroundColor: colors.white,
+    ...shadow.soft,
   },
   shelfPlate: {
-    width: 62,
-    height: 62,
-    borderRadius: 14,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
     backgroundColor: colors.white,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
   shelfPlateSelected: {
-    borderWidth: 1,
-    borderColor: colors.primary,
+    borderWidth: 2,
+    borderColor: colors.primaryDark,
   },
   shelfImage: {
-    width: 54,
-    height: 54,
+    width: 52,
+    height: 52,
   },
   shelfLabel: {
     fontFamily: fonts.medium,
     fontSize: 10,
     lineHeight: 12,
     textAlign: 'center',
-    color: colors.text,
+    color: colors.textSecondary,
   },
   shelfLabelSelected: {
     fontFamily: fonts.bold,
@@ -835,21 +816,22 @@ const styles = StyleSheet.create({
   list: {
     flex: 1,
     minWidth: 0,
-    backgroundColor: '#F6F7F9',
+    backgroundColor: colors.white,
   },
   listContent: {
     paddingBottom: 16,
     flexGrow: 1,
   },
   row: {
-    gap: 8,
-    paddingHorizontal: 8,
-    marginBottom: 8,
+    gap: 10,
+    paddingHorizontal: 10,
+    marginBottom: 12,
   },
   sectionHead: {
     paddingHorizontal: 12,
     paddingTop: 12,
     paddingBottom: 10,
+    gap: 2,
   },
   sectionTitle: {
     fontFamily: fonts.semibold,

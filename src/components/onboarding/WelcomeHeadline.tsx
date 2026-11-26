@@ -29,7 +29,7 @@ const styles = StyleSheet.create({
     marginTop: 18,
   },
   title: {
-    fontFamily: fonts.interBold,
+    fontFamily: fonts.bold,
     fontSize: 32,
     lineHeight: 38,
     letterSpacing: -0.6,
@@ -45,7 +45,7 @@ const styles = StyleSheet.create({
   },
   support: {
     marginTop: 8,
-    fontFamily: fonts.interRegular,
+    fontFamily: fonts.regular,
     fontSize: 15,
     lineHeight: 22,
     color: colors.textSecondary,

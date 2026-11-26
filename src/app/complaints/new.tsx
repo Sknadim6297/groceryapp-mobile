@@ -16,7 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { useToast } from '@/components/ui/AppToast';
-import { PlaceholderScreen } from '@/components/ui/PlaceholderScreen';
+import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, space } from '@/constants/theme';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
@@ -42,21 +42,18 @@ export default function NewComplaintScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const orderOptions = useMemo(() => orders.slice(0, 8), [orders]);
+  const orderOptions = useMemo(() => (UI_PREVIEW_MODE ? orders.slice(0, 8) : []), [orders]);
   const canSubmit =
-    subject.trim().length >= 3 && description.trim().length >= 8 && !submitting;
-
-  if (!UI_PREVIEW_MODE) {
-    return (
-      <PlaceholderScreen
-        title="Raise a Complaint"
-        message="Complaint submission is not connected to a live support API."
-        withHeader
-      />
-    );
-  }
+    UI_PREVIEW_MODE &&
+    subject.trim().length >= 3 &&
+    description.trim().length >= 8 &&
+    !submitting;
 
   async function submit() {
+    if (!UI_PREVIEW_MODE) {
+      showToast('info', 'Complaint ticketing API is pending backend integration.');
+      return;
+    }
     if (!canSubmit) {
       return;
     }
@@ -82,7 +79,7 @@ export default function NewComplaintScreen() {
   }
 
   return (
-    <View style={styles.screen}>
+    <View style={styles.screen} testID="complaint-new-screen">
       <AppScreenHeader title="Raise a Complaint" fallbackHref={accountRoutes.complaints} />
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView
@@ -92,7 +89,16 @@ export default function NewComplaintScreen() {
             { paddingBottom: 24 + keyboardOverlap + Math.max(insets.bottom, 12) },
           ]}
           showsVerticalScrollIndicator={false}>
-          <DemoBanner message="Local demo ticket only — this does not open a live support case." />
+          {UI_PREVIEW_MODE ? (
+            <DemoBanner message="Local demo ticket only — this does not open a live support case." />
+          ) : (
+            <BackendStatusBanner
+              title="Complaint Submission Pending"
+              badgeLabel="Coming Soon"
+              icon="chat"
+              message="A live support ticketing API is not published yet. Live submission is disabled so no fake ticket confirmation is ever generated."
+            />
+          )}
 
           <Text style={styles.label}>Category</Text>
           <View style={styles.chips}>
@@ -173,7 +179,7 @@ export default function NewComplaintScreen() {
         <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) + keyboardOverlap }]}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Submit complaint"
+            accessibilityLabel={UI_PREVIEW_MODE ? 'Submit complaint' : 'Submit unavailable — backend integration pending'}
             accessibilityState={{ disabled: !canSubmit, busy: submitting }}
             disabled={!canSubmit}
             onPress={() => void submit()}
@@ -186,7 +192,9 @@ export default function NewComplaintScreen() {
             {submitting ? (
               <ActivityIndicator color={colors.text} />
             ) : (
-              <Text style={styles.submitLabel}>Submit Complaint</Text>
+              <Text style={styles.submitLabel}>
+                {UI_PREVIEW_MODE ? 'Submit Complaint' : 'Submit Unavailable (Backend Pending)'}
+              </Text>
             )}
           </Pressable>
         </View>
@@ -275,14 +283,16 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 12,
   },
   submitDisabled: {
     opacity: 0.45,
   },
   submitLabel: {
     fontFamily: fonts.bold,
-    fontSize: 15,
+    fontSize: 14,
     color: colors.text,
+    textAlign: 'center',
   },
   pressed: {
     opacity: 0.8,

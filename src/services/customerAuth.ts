@@ -1,7 +1,13 @@
 import { CUSTOMER_API } from '@/constants/api';
 import { PRODUCTS_COMPANY } from '@/constants/liveData';
 import { postJson } from '@/services/api/http';
-import { interpretCustomerResponse, safeServerMessage, sessionFieldNames } from '@/services/api/interpretCustomerResponse';
+import {
+  hasSuccessStatus,
+  interpretCustomerResponse,
+  readRegisteredCustomer,
+  safeServerMessage,
+  sessionFieldNames,
+} from '@/services/api/interpretCustomerResponse';
 import { isDevOtpEnabled } from '@/services/devOtp';
 import { applyTemporaryUiLogin } from '@/services/temporaryUiLogin';
 import type {
@@ -202,5 +208,24 @@ export async function updateCustomer(body: CustomerUpdateRequest): Promise<Custo
     };
   }
   const response = await postJson(CUSTOMER_API.update, body);
-  return interpretCustomerResponse(response.status, response.body, 'The server did not confirm the profile update.');
+  const interpreted = interpretCustomerResponse(
+    response.status,
+    response.body,
+    'The server did not confirm the profile update.',
+  );
+  if (
+    response.status >= 200 &&
+    response.status < 300 &&
+    interpreted.tone !== 'error' &&
+    hasSuccessStatus(response.body)
+  ) {
+    return {
+      tone: 'success',
+      message: safeServerMessage(response.body) ?? 'Profile updated.',
+      confirmed: true,
+      next: 'stay',
+      customer: readRegisteredCustomer(response.body) ?? interpreted.customer,
+    };
+  }
+  return interpreted;
 }

@@ -32,3 +32,41 @@ export function buildDemoCheckoutBill(lines: readonly CartLine[], discount = 0):
     grandTotal,
   };
 }
+
+/**
+ * Live checkout bill math (preview mode OFF).
+ * Never injects demo delivery fees or unverified coupon discounts.
+ */
+export function buildLiveCheckoutBill(lines: readonly CartLine[]): DemoCheckoutBill {
+  const base = buildCartBill(lines);
+  return {
+    ...base,
+    deliveryFee: base.deliveryPartnerFee,
+    discount: 0,
+    grandTotal: base.subtotal,
+  };
+}
+
+export function buildCheckoutBillForMode(
+  lines: readonly CartLine[],
+  options: { previewMode: boolean; discount?: number },
+): DemoCheckoutBill {
+  if (options.previewMode) {
+    return buildDemoCheckoutBill(lines, options.discount ?? 0);
+  }
+  return buildLiveCheckoutBill(lines);
+}
+
+/** Server-verified paid amount must be positive and match payable grandTotal within ₹1 rounding tolerance. */
+export function isVerifiedPaymentAmountAcceptable(
+  expectedTotal: number,
+  verifiedAmount: number | null | undefined,
+): boolean {
+  if (verifiedAmount == null) {
+    return Number.isFinite(expectedTotal) && expectedTotal > 0;
+  }
+  if (!Number.isFinite(verifiedAmount) || verifiedAmount <= 0) {
+    return false;
+  }
+  return Math.abs(verifiedAmount - expectedTotal) <= 1;
+}

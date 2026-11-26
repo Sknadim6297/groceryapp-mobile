@@ -5,7 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { CatalogImage } from '@/components/home/CatalogImage';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { DiscountOff } from '@/components/ui/DiscountOff';
-import { colors, fonts, space } from '@/constants/theme';
+import { colors, fonts, iconSizes, radii, shadow } from '@/constants/theme';
 import { useMockCart } from '@/context/MockCartContext';
 import { useWishlist } from '@/context/WishlistContext';
 import { isProductInStock } from '@/data/resolveWishlistProducts';
@@ -17,13 +17,13 @@ import { hapticLight, hapticSelection } from '@/utils/haptics';
 
 type ProductCardProps = {
   product: DemoProduct;
-  /** Slightly tighter type when the card is under about 140px wide. */
+  /** Slightly tighter typography & stacked action row on narrow widths. */
   compact?: boolean;
 };
 
-/** Fixed cart control width so ADD ↔ stepper never reflows the grid. */
-const ACTION_WIDTH = 88;
-const ACTION_HEIGHT = 32;
+/** Fixed cart control width so ADD <-> stepper never reflows the grid. */
+const ACTION_WIDTH = 82;
+const ACTION_HEIGHT = 34;
 
 function ProductCardComponent({ product, compact = false }: ProductCardProps) {
   const { add, quantities, setQuantity } = useMockCart();
@@ -84,7 +84,11 @@ function ProductCardComponent({ product, compact = false }: ProductCardProps) {
             onPress={toggleWish}
             style={({ pressed }) => [styles.wishBtn, pressed && styles.wishPressed]}
             testID={`product-wish-${product.id}`}>
-            <AppIcon name={saved ? 'heartFill' : 'heart'} color={saved ? colors.danger : colors.text} size={16} />
+            <AppIcon
+              name={saved ? 'heartFill' : 'heart'}
+              color={saved ? colors.danger : colors.textSecondary}
+              size={iconSizes.indicator}
+            />
           </Pressable>
         </View>
         <Pressable
@@ -92,14 +96,22 @@ function ProductCardComponent({ product, compact = false }: ProductCardProps) {
           accessibilityLabel={`Open ${product.name}`}
           onPress={openProduct}
           style={styles.copyHit}>
-          <Text numberOfLines={2} ellipsizeMode="tail" style={[styles.name, compact && styles.nameCompact]}>
+          <Text
+            numberOfLines={2}
+            ellipsizeMode="tail"
+            maxFontSizeMultiplier={1.2}
+            style={[styles.name, compact && styles.nameCompact]}>
             {product.name}
           </Text>
-          <Text numberOfLines={1} ellipsizeMode="tail" style={styles.unit}>
+          <Text
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            maxFontSizeMultiplier={1.2}
+            style={styles.unit}>
             {product.unit?.trim() ? product.unit : ' '}
           </Text>
           {unitPrice ? (
-            <Text numberOfLines={1} style={styles.unitPrice}>
+            <Text numberOfLines={1} maxFontSizeMultiplier={1.15} style={styles.unitPrice}>
               {unitPrice.label}
             </Text>
           ) : null}
@@ -115,13 +127,17 @@ function ProductCardComponent({ product, compact = false }: ProductCardProps) {
             style={[styles.price, compact && styles.priceCompact]}>
             {formatRupee(product.price)}
           </Text>
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.85}
-            style={[styles.mrp, compact && styles.mrpCompact, !showMrp && styles.mrpHidden]}>
-            {showMrp ? formatRupee(product.compareAt ?? 0) : ' '}
-          </Text>
+          {showMrp ? (
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
+              style={[styles.mrp, compact && styles.mrpCompact]}>
+              {formatRupee(product.compareAt ?? 0)}
+            </Text>
+          ) : (
+            <Text style={[styles.mrp, styles.mrpHidden]}> </Text>
+          )}
         </View>
 
         <View style={[styles.actionSlot, compact && styles.actionSlotCompact]}>
@@ -140,7 +156,7 @@ function ProductCardComponent({ product, compact = false }: ProductCardProps) {
                   setQuantity(product.id, quantity - 1);
                 }}
                 style={({ pressed }) => [styles.step, pressed && styles.pressed]}>
-                <AppIcon name="minus" color={colors.success} size={14} />
+                <AppIcon name="minus" color={colors.text} size={14} />
               </Pressable>
               <View style={styles.countSlot}>
                 <Text style={styles.count} numberOfLines={1}>
@@ -157,7 +173,7 @@ function ProductCardComponent({ product, compact = false }: ProductCardProps) {
                     setQuantity(product.id, quantity + 1);
                   }}
                   style={({ pressed }) => [styles.step, pressed && styles.pressed]}>
-                  <AppIcon name="plus" color={colors.success} size={14} />
+                  <AppIcon name="plus" color={colors.text} size={14} />
                 </Pressable>
               ) : (
                 <View style={styles.step} accessibilityElementsHidden>
@@ -190,14 +206,17 @@ const styles = StyleSheet.create({
   card: {
     flex: 1,
     width: '100%',
-    borderRadius: 12,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
     backgroundColor: colors.white,
-    padding: space.sm,
+    padding: 10,
     overflow: 'hidden',
+    ...shadow.soft,
   },
   cardCompact: {
-    padding: 6,
-    borderRadius: 10,
+    padding: 8,
+    borderRadius: 14,
   },
   cardMuted: {
     opacity: 0.92,
@@ -208,8 +227,8 @@ const styles = StyleSheet.create({
   photoFrame: {
     width: '100%',
     aspectRatio: 1,
-    borderRadius: 12,
-    backgroundColor: colors.softBackground,
+    borderRadius: radii.sm,
+    backgroundColor: colors.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -233,11 +252,11 @@ const styles = StyleSheet.create({
     top: 6,
     right: 6,
     zIndex: 2,
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255,255,255,0.94)',
-    borderWidth: 1,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.92)',
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
@@ -249,7 +268,7 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.72)',
+    backgroundColor: 'rgba(255,255,255,0.74)',
   },
   oosBadgeLabel: {
     fontFamily: fonts.bold,
@@ -260,22 +279,24 @@ const styles = StyleSheet.create({
   },
   name: {
     marginTop: 8,
-    fontFamily: fonts.bold,
-    fontSize: 13,
-    lineHeight: 17,
-    color: colors.ink,
+    minHeight: 38,
+    fontFamily: fonts.semibold,
+    fontSize: 14,
+    lineHeight: 19,
+    color: colors.text,
     includeFontPadding: false,
   },
   nameCompact: {
-    fontSize: 12,
-    lineHeight: 15,
+    minHeight: 34,
+    fontSize: 13,
+    lineHeight: 17,
   },
   unit: {
     marginTop: 2,
-    minHeight: 15,
+    minHeight: 16,
     fontFamily: fonts.regular,
     fontSize: 12,
-    lineHeight: 15,
+    lineHeight: 16,
     color: colors.textSecondary,
     includeFontPadding: false,
   },
@@ -288,18 +309,18 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
   },
   footer: {
-    marginTop: 8,
+    marginTop: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
     minHeight: ACTION_HEIGHT,
   },
-  /** Narrow cards: price on its own row so ADD never squeezes ₹… away. */
+  /** Narrow cards: price sits neatly above full-width ADD control. */
   footerCompact: {
     flexDirection: 'column',
     alignItems: 'stretch',
-    gap: 6,
+    gap: 8,
     minHeight: 0,
   },
   prices: {
@@ -311,21 +332,24 @@ const styles = StyleSheet.create({
   pricesCompact: {
     flex: 0,
     width: '100%',
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 6,
   },
   price: {
     fontFamily: fonts.bold,
-    fontSize: 15,
-    lineHeight: 18,
-    color: colors.ink,
+    fontSize: 16,
+    lineHeight: 20,
+    color: colors.text,
   },
   priceCompact: {
-    fontSize: 14,
-    lineHeight: 17,
+    fontSize: 15,
+    lineHeight: 18,
   },
   mrp: {
     fontFamily: fonts.regular,
-    fontSize: 12,
-    lineHeight: 15,
+    fontSize: 11,
+    lineHeight: 14,
     color: colors.textSecondary,
     textDecorationLine: 'line-through',
   },
@@ -349,10 +373,10 @@ const styles = StyleSheet.create({
   add: {
     width: '100%',
     height: '100%',
-    borderRadius: 8,
-    borderWidth: 1.5,
-    borderColor: colors.success,
-    backgroundColor: colors.white,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.primaryDark,
+    backgroundColor: colors.softYellow,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -360,14 +384,14 @@ const styles = StyleSheet.create({
     fontFamily: fonts.bold,
     fontSize: 13,
     lineHeight: 16,
-    color: colors.success,
+    color: colors.text,
     letterSpacing: 0.3,
     includeFontPadding: false,
   },
   oos: {
     width: '100%',
     height: '100%',
-    borderRadius: 8,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.softBackground,
@@ -384,22 +408,22 @@ const styles = StyleSheet.create({
   stepper: {
     width: '100%',
     height: '100%',
-    borderRadius: 8,
-    borderWidth: 1.5,
-    borderColor: colors.success,
-    backgroundColor: colors.white,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.primaryDark,
+    backgroundColor: colors.primary,
     flexDirection: 'row',
     alignItems: 'stretch',
     overflow: 'hidden',
   },
   step: {
     flex: 1,
-    minWidth: 28,
+    minWidth: 26,
     alignItems: 'center',
     justifyContent: 'center',
   },
   countSlot: {
-    minWidth: 24,
+    minWidth: 22,
     paddingHorizontal: 2,
     alignItems: 'center',
     justifyContent: 'center',
@@ -409,7 +433,7 @@ const styles = StyleSheet.create({
     fontFamily: fonts.bold,
     fontSize: 13,
     lineHeight: 16,
-    color: colors.success,
+    color: colors.text,
     includeFontPadding: false,
   },
   pressed: {

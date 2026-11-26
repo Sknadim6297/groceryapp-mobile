@@ -11,11 +11,22 @@ type LocationFlowHeaderProps = {
   title: string;
   fallbackHref?: Href;
   onBack?: () => void;
+  /**
+   * `brand` = ink header + white title (Select Delivery Location structure).
+   * `plain` = white header + logo (map / manual steps).
+   */
+  variant?: 'plain' | 'brand';
 };
 
-/** Compact white header with Mayapur Bazaar logo + screen title (location flows). */
-export function LocationFlowHeader({ title, fallbackHref = '/home', onBack }: LocationFlowHeaderProps) {
+/** Header for the delivery-location flow. */
+export function LocationFlowHeader({
+  title,
+  fallbackHref = '/home',
+  onBack,
+  variant = 'plain',
+}: LocationFlowHeaderProps) {
   const insets = useSafeAreaInsets();
+  const brand = variant === 'brand';
 
   function handleBack() {
     if (onBack) {
@@ -27,6 +38,28 @@ export function LocationFlowHeader({ title, fallbackHref = '/home', onBack }: Lo
       return;
     }
     router.replace(fallbackHref);
+  }
+
+  if (brand) {
+    return (
+      <View style={[styles.brandWrap, { paddingTop: insets.top }]}>
+        <StatusBar style="light" />
+        <View style={styles.brandBar}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+            hitSlop={10}
+            onPress={handleBack}
+            style={({ pressed }) => [styles.back, pressed && styles.pressed]}>
+            <AppIcon name="back" color={colors.white} size={22} />
+          </Pressable>
+          <Text accessibilityRole="header" numberOfLines={1} style={styles.brandTitle}>
+            {title}
+          </Text>
+          <View style={styles.side} />
+        </View>
+      </View>
+    );
   }
 
   return (
@@ -57,6 +90,26 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.border,
     paddingBottom: 10,
+  },
+  brandWrap: {
+    backgroundColor: colors.ink,
+    paddingBottom: 14,
+  },
+  brandBar: {
+    minHeight: 48,
+    paddingHorizontal: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  brandTitle: {
+    flex: 1,
+    textAlign: 'center',
+    fontFamily: fonts.bold,
+    fontSize: 14,
+    lineHeight: 18,
+    letterSpacing: 0.6,
+    color: colors.white,
+    textTransform: 'uppercase',
   },
   topRow: {
     minHeight: 48,

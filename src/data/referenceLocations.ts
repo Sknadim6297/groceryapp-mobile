@@ -60,15 +60,42 @@ export const referenceLocations: readonly DeliveryLocation[] = [
   },
 ];
 
+function cleanAddressPart(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.replace(/\s+/g, ' ').trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  // Reject raw JSON blobs / fragments that leaked from ASP.NET varchar storage or a
+  // comma-split of JSON (city became `"City":"Mayapur"`, header showed "Deliver to {").
+  if (
+    trimmed.startsWith('{') ||
+    trimmed.startsWith('[') ||
+    trimmed.startsWith('"') ||
+    /"[A-Za-z]+"\s*:/.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Human-readable delivery line for Home header, cart, and checkout.
+ * Never renders JSON leftovers such as `{"Address":...` (which looked like "Deliver to {").
+ */
 export function formatDeliveryAddress(location: DeliveryLocation): string {
-  return [
-    location.addressLine1,
-    location.locality && location.locality !== location.addressLine1 ? location.locality : null,
-    location.landmark,
-    location.city,
-    location.state,
-    location.postalCode,
-  ]
-    .filter((part) => part && part.trim().length > 0)
+  const street = cleanAddressPart(location.addressLine1);
+  const locality = cleanAddressPart(location.locality);
+  const landmark = cleanAddressPart(location.landmark);
+  const city = cleanAddressPart(location.city);
+  const state = cleanAddressPart(location.state);
+  const postalCode = cleanAddressPart(location.postalCode);
+  const includeLocality =
+    Boolean(locality) && (!street || !street.toLowerCase().includes(locality!.toLowerCase()));
+
+  return [street, includeLocality ? locality : null, landmark, city, state, postalCode]
+    .filter((part): part is string => Boolean(part && part.length > 0))
     .join(', ');
 }

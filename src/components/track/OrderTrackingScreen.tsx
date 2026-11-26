@@ -1,6 +1,6 @@
 import { StatusBar } from 'expo-status-bar';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Linking,
   Pressable,
@@ -15,7 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CatalogImage } from '@/components/home/CatalogImage';
 import { OrderCancelModal } from '@/components/orders/OrderCancelModal';
 import { OrderReturnRefundModal } from '@/components/orders/OrderReturnRefundModal';
-import { DemoTrackingMap } from '@/components/track/DemoTrackingMap';
+import { OrderTrackingMap } from '@/components/track/OrderTrackingMap';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { useToast } from '@/components/ui/AppToast';
 import { BRAND_NAME } from '@/constants/brand';
@@ -24,9 +24,12 @@ import { colors, fonts, radii } from '@/constants/theme';
 import { useCatalog } from '@/context/CatalogContext';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
 import { readActiveOrder } from '@/data/activeOrder';
-import { buildTrackPanelTimeline, getDemoOrderTracking, shouldShowRiderMarker } from '@/data/demoOrderTracking';
+import { buildTrackPanelTimeline, getDemoOrderTracking } from '@/data/demoOrderTracking';
+import { resolveTrackingMapState } from '@/utils/trackingMapState';
 import { canCancelOrderStatus } from '@/data/orderCancelReasons';
 import { canReturnOrderStatus } from '@/data/orderReturnReasons';
+import { isDevOtpEnabled } from '@/services/devOtp';
+import { fetchOrderDetails, type RemoteOrderSummary } from '@/services/ordersApi';
 import type { CustomerOrder, OrderLine, SimulatedOrder } from '@/types/order';
 import type { TrackTimelineStep } from '@/types/orderTracking';
 import { formatRupee } from '@/utils/cartBill';
@@ -60,15 +63,70 @@ export function OrderTrackingScreen() {
   const [returning, setReturning] = useState(false);
 
   // Never substitute another order when the deep-linked id is missing/unknown.
-  const previewOrder = UI_PREVIEW_MODE ? findOrder(orderId) : null;
-  const liveState = previewOrder ? null : readActiveOrder();
+  const sessionOrder = findOrder(orderId);
+  const [remoteOrder, setRemoteOrder] = useState<RemoteOrderSummary | null>(null);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+
+  const cleanOrderId = orderId?.trim() ?? '';
+  const shouldFetchRemote = Boolean(cleanOrderId && !sessionOrder && !isDevOtpEnabled());
+
+  useEffect(() => {
+    if (!shouldFetchRemote) {
+      return;
+    }
+    let active = true;
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (!active) {
+        return;
+      }
+      setRemoteLoading(true);
+      setRemoteError(null);
+      return fetchOrderDetails(cleanOrderId, { signal: controller.signal })
+        .then((result) => {
+          if (!active || controller.signal.aborted) {
+            return;
+          }
+          if (result.kind === 'ready') {
+            setRemoteOrder(result.order);
+          } else if (result.kind === 'error') {
+            setRemoteError(result.message);
+          }
+        })
+        .finally(() => {
+          if (active && !controller.signal.aborted) {
+            setRemoteLoading(false);
+          }
+        });
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [cleanOrderId, shouldFetchRemote]);
+
+  const activeRemoteOrder = shouldFetchRemote ? remoteOrder : null;
+  const activeRemoteLoading = shouldFetchRemote && remoteLoading;
+  const activeRemoteError = shouldFetchRemote ? remoteError : null;
+  const liveState = sessionOrder || activeRemoteOrder ? null : readActiveOrder();
   const order: CustomerOrder | null =
-    previewOrder ?? (liveState?.kind === 'ready' ? liveState.order : null);
+    sessionOrder ?? activeRemoteOrder ?? (liveState?.kind === 'ready' ? liveState.order : null);
   const tracking = order ? getDemoOrderTracking(order) : null;
   const timeline = useMemo(() => (order ? buildTrackPanelTimeline(order) : []), [order]);
-  const canCancel = Boolean(previewOrder && order && canCancelOrderStatus(order.status));
+  // Real map: saved delivery pin only. Rider marker needs a backend rider-location API
+  // (not available yet — see LIVE_RIDER_TRACKING_AVAILABLE), so `liveRider` stays null.
+  const mapState = useMemo(
+    () =>
+      resolveTrackingMapState({
+        order: order ?? { status: 'placed', deliveryCoordinates: undefined },
+        liveRider: null,
+      }),
+    [order],
+  );
+  const canCancel = Boolean(UI_PREVIEW_MODE && sessionOrder && order && canCancelOrderStatus(order.status));
   const canReturn = Boolean(
-    previewOrder && order && canReturnOrderStatus(order.status, previewOrder.returnRequested),
+    UI_PREVIEW_MODE && sessionOrder && order && canReturnOrderStatus(order.status, sessionOrder.returnRequested),
   );
 
   // Tab scene already lays out above FloatingTabBar — do not reserve tab height again
@@ -88,20 +146,25 @@ export function OrderTrackingScreen() {
             previewMode={UI_PREVIEW_MODE}
             bottomInset={Math.max(insets.bottom, 16)}
             reason={
-              liveState?.kind === 'error'
-                ? liveState.message
-                : liveState?.kind === 'loading'
-                  ? 'Looking up the current order.'
-                  : undefined
+              activeRemoteLoading
+                ? 'Looking up the current order…'
+                : activeRemoteError
+                  ? activeRemoteError
+                  : liveState?.kind === 'error'
+                    ? liveState.message
+                    : liveState?.kind === 'loading'
+                      ? 'Looking up the current order.'
+                      : undefined
             }
           />
         </>
       ) : (
         <View style={styles.body}>
           <View style={StyleSheet.absoluteFill}>
-            <DemoTrackingMap
-              tracking={tracking}
-              showRider={shouldShowRiderMarker(order.status)}
+            <OrderTrackingMap
+              delivery={mapState.delivery}
+              rider={mapState.rider}
+              caption={mapState.caption}
               topClearance={insets.top + 56}
               bottomClearance={mapBottomClearance}
             />
@@ -210,7 +273,9 @@ export function OrderTrackingScreen() {
                     </Pressable>
                   ) : null}
 
-                  <Text style={styles.demoFootnote}>{tracking.demoNotice}</Text>
+                  {UI_PREVIEW_MODE ? (
+                    <Text style={styles.demoFootnote}>{tracking.demoNotice}</Text>
+                  ) : null}
                 </>
               ) : (
                 <Pressable
@@ -528,15 +593,23 @@ function EmptyTracking({
         {reason ??
           (previewMode
             ? 'No active demo order is available to track right now.'
-            : 'Your active grocery orders will appear here.')}
+            : 'Open My Orders to select an active order for tracking.')}
       </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="View My Orders"
+        onPress={() => router.push('/orders')}
+        style={({ pressed }) => [styles.exploreBtn, pressed && styles.pressed]}
+        testID="track-view-orders">
+        <Text style={styles.exploreLabel}>View My Orders</Text>
+      </Pressable>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Explore Products"
         onPress={() => router.push('/shop')}
-        style={({ pressed }) => [styles.exploreBtn, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.exploreSecondaryBtn, pressed && styles.pressed]}
         testID="track-explore-products">
-        <Text style={styles.exploreLabel}>Explore Products</Text>
+        <Text style={styles.exploreSecondaryLabel}>Explore Products</Text>
       </Pressable>
     </View>
   );
@@ -1046,6 +1119,8 @@ const styles = StyleSheet.create({
   },
   exploreBtn: {
     marginTop: 8,
+    minWidth: 180,
+    alignItems: 'center',
     backgroundColor: colors.primary,
     borderRadius: 14,
     paddingHorizontal: 22,
@@ -1055,6 +1130,21 @@ const styles = StyleSheet.create({
     fontFamily: fonts.semibold,
     fontSize: 14,
     color: colors.text,
+  },
+  exploreSecondaryBtn: {
+    minWidth: 180,
+    alignItems: 'center',
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 14,
+    paddingHorizontal: 22,
+    paddingVertical: 11,
+  },
+  exploreSecondaryLabel: {
+    fontFamily: fonts.semibold,
+    fontSize: 14,
+    color: colors.primaryInk,
   },
   pressed: {
     opacity: 0.85,

@@ -53,24 +53,112 @@ function looksLikeFailure(body: unknown): boolean {
   return Boolean(status && FAILURE_STATUS.test(status));
 }
 
-function parseAddressBlock(value: unknown): Omit<ParsedRemoteAddress, 'slot'> | null {
+/** ASP.NET sometimes stores HomeAddress/BillingAddress as a JSON object string in a varchar. */
+function tryParseJsonObject(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    return asRecord(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function parseCommaSeparatedAddress(raw: string): {
+  addressLine1: string;
+  city: string;
+  state: string;
+  postalCode: string;
+} | null {
+  // Never treat a JSON blob as "street, city, state, PIN" — commas inside JSON fake that shape
+  // and leave the header showing "{" (e.g. {"Address":"12 Temple Road", ...}).
+  if (raw.trimStart().startsWith('{')) {
+    return null;
+  }
+  const parts = raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (parts.length < 4) {
+    return null;
+  }
+  const last = parts[parts.length - 1] ?? '';
+  const pinMatch = last.match(/\b(\d{6})\b/);
+  if (!pinMatch) {
+    return null;
+  }
+  const postalCode = pinMatch[1];
+  const state = (parts[parts.length - 2] ?? '').trim();
+  const city = (parts[parts.length - 3] ?? '').trim();
+  const addressLine1 = parts.slice(0, parts.length - 3).join(', ').trim();
+  if (addressLine1.length < 5 || city.length < 2 || state.length < 2) {
+    return null;
+  }
+  return { addressLine1, city, state, postalCode };
+}
+
+function parseAddressBlock(
+  value: unknown,
+  parentFallback?: { city?: string; state?: string; postalCode?: string; country?: string },
+): Omit<ParsedRemoteAddress, 'slot'> | null {
   if (typeof value === 'string') {
-    const addressLine1 = value.trim();
-    if (addressLine1.length < 5) {
+    const raw = value.trim();
+    if (raw.length < 5) {
+      return null;
+    }
+    const jsonObject = tryParseJsonObject(raw);
+    if (jsonObject) {
+      return parseAddressBlock(jsonObject, parentFallback);
+    }
+    const structured = parseCommaSeparatedAddress(raw);
+    if (structured) {
+      return {
+        ...structured,
+        country: parentFallback?.country?.trim() || 'India',
+      };
+    }
+    // Bare JSON-looking text that failed to parse is not a usable street line.
+    if (raw.startsWith('{')) {
       return null;
     }
     return {
-      addressLine1,
-      city: '',
-      state: '',
-      postalCode: '',
-      country: 'India',
+      addressLine1: raw,
+      city: parentFallback?.city?.trim() ?? '',
+      state: parentFallback?.state?.trim() ?? '',
+      postalCode: normalizePostalCode(parentFallback?.postalCode ?? ''),
+      country: parentFallback?.country?.trim() || 'India',
     };
   }
 
   const record = asRecord(value);
   if (!record) {
     return null;
+  }
+
+  // Nested string fields may themselves be JSON-encoded address blocks.
+  const nestedAddressCandidates = [
+    record.Address,
+    record.address,
+    record.AddressLine,
+    record.addressLine,
+    record.AddressLine1,
+    record.addressLine1,
+    record.HomeAddress,
+    record.BillingAddress,
+  ];
+  for (const candidate of nestedAddressCandidates) {
+    if (typeof candidate === 'string' && candidate.trim().startsWith('{')) {
+      const nested = tryParseJsonObject(candidate);
+      if (nested) {
+        const fromNested = parseAddressBlock(nested, parentFallback);
+        if (fromNested) {
+          return fromNested;
+        }
+      }
+    }
   }
 
   const addressLine1 =
@@ -84,19 +172,30 @@ function parseAddressBlock(value: unknown): Omit<ParsedRemoteAddress, 'slot'> | 
       record.HomeAddress,
       record.BillingAddress,
     ) ?? '';
-  const city = textField(record.City, record.city) ?? '';
-  const state = textField(record.State, record.state) ?? '';
+  const city = textField(record.City, record.city) ?? parentFallback?.city?.trim() ?? '';
+  const state = textField(record.State, record.state) ?? parentFallback?.state?.trim() ?? '';
   const postalCode = normalizePostalCode(
-    textField(record.Pincode, record.PinCode, record.pincode, record.postalCode, record.Zip, record.zip) ?? '',
+    textField(record.Pincode, record.PinCode, record.pincode, record.postalCode, record.Zip, record.zip) ??
+      parentFallback?.postalCode ??
+      '',
   );
-  const country = textField(record.Country, record.country) ?? 'India';
+  const country = textField(record.Country, record.country) ?? parentFallback?.country?.trim() ?? 'India';
 
-  if (addressLine1.length < 5 && city.length < 2) {
+  if ((addressLine1.startsWith('{') || addressLine1.length < 5) && city.length < 2) {
+    return null;
+  }
+
+  const safeLine =
+    addressLine1.startsWith('{') || addressLine1.length < 5
+      ? [city, state, postalCode].filter(Boolean).join(', ')
+      : addressLine1;
+
+  if (safeLine.length < 5 && city.length < 2) {
     return null;
   }
 
   return {
-    addressLine1: addressLine1 || [city, state, postalCode].filter(Boolean).join(', '),
+    addressLine1: safeLine || [city, state, postalCode].filter(Boolean).join(', '),
     city,
     state,
     postalCode,
@@ -104,12 +203,16 @@ function parseAddressBlock(value: unknown): Omit<ParsedRemoteAddress, 'slot'> | 
   };
 }
 
-function collectRemoteAddresses(body: unknown): ParsedRemoteAddress[] {
+export function collectRemoteAddresses(body: unknown): ParsedRemoteAddress[] {
   const out: ParsedRemoteAddress[] = [];
   const seen = new Set<string>();
 
-  function push(slot: RemoteAddressSlot, raw: unknown) {
-    const parsed = parseAddressBlock(raw);
+  function push(
+    slot: RemoteAddressSlot,
+    raw: unknown,
+    parentFallback?: { city?: string; state?: string; postalCode?: string; country?: string },
+  ) {
+    const parsed = parseAddressBlock(raw, parentFallback);
     if (!parsed) {
       return;
     }
@@ -121,17 +224,35 @@ function collectRemoteAddresses(body: unknown): ParsedRemoteAddress[] {
     out.push({ slot, ...parsed });
   }
 
-  const roots: unknown[] = Array.isArray(body) ? body : [body];
+  const rawRoots: unknown[] = Array.isArray(body) ? body : [body];
+  const roots: unknown[] = [];
+  for (const item of rawRoots) {
+    roots.push(item);
+    const rec = asRecord(item);
+    if (rec) {
+      const nested = rec.Customer ?? rec.customer ?? rec.Data ?? rec.data;
+      if (nested && typeof nested === 'object') {
+        roots.push(nested);
+      }
+    }
+  }
   for (const root of roots) {
     const record = asRecord(root);
     if (!record) {
       continue;
     }
+    const parentFallback = {
+      city: textField(record.City, record.city) ?? '',
+      state: textField(record.State, record.state) ?? '',
+      postalCode:
+        textField(record.Pincode, record.PinCode, record.pincode, record.postalCode, record.Zip, record.zip) ?? '',
+      country: textField(record.Country, record.country) ?? 'India',
+    };
     if (record.HomeAddress != null || record.homeAddress != null) {
-      push('home', record.HomeAddress ?? record.homeAddress);
+      push('home', record.HomeAddress ?? record.homeAddress, parentFallback);
     }
     if (record.BillingAddress != null || record.billingAddress != null) {
-      push('billing', record.BillingAddress ?? record.billingAddress);
+      push('billing', record.BillingAddress ?? record.billingAddress, parentFallback);
     }
     // Flat customer address fields (same shape as register/update).
     if (record.Address != null || record.City != null) {

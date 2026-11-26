@@ -18,14 +18,15 @@ import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { useToast } from '@/components/ui/AppToast';
-import { PlaceholderScreen } from '@/components/ui/PlaceholderScreen';
+import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
-import { colors, fonts, homeLayout } from '@/constants/theme';
+import { colors, fonts, homeLayout, radii } from '@/constants/theme';
 import {
   applyInboxState,
   countUnread,
   DEMO_NOTIFICATIONS,
 } from '@/data/demoNotifications';
+import { accountRoutes } from '@/navigation/accountRoutes';
 import {
   activateDeviceNotificationInboxStore,
   clearNotificationInbox,
@@ -48,6 +49,12 @@ export default function NotificationsScreen() {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      if (!UI_PREVIEW_MODE) {
+        if (!cancelled) {
+          setReady(true);
+        }
+        return;
+      }
       if (Platform.OS !== 'web') {
         await activateDeviceNotificationInboxStore();
       }
@@ -63,11 +70,17 @@ export default function NotificationsScreen() {
     };
   }, []);
 
-  const items = useMemo(() => applyInboxState(DEMO_NOTIFICATIONS, inbox), [inbox]);
+  const items = useMemo(
+    () => (UI_PREVIEW_MODE ? applyInboxState(DEMO_NOTIFICATIONS, inbox) : []),
+    [inbox],
+  );
   const unreadCount = useMemo(() => countUnread(items), [items]);
 
   const handleOpen = useCallback(
     async (item: NotificationListItem) => {
+      if (!UI_PREVIEW_MODE) {
+        return;
+      }
       if (item.isUnread) {
         const next = await markNotificationRead(item.id);
         setInbox(next);
@@ -83,7 +96,7 @@ export default function NotificationsScreen() {
   );
 
   const handleMarkAll = useCallback(async () => {
-    if (items.length === 0) {
+    if (!UI_PREVIEW_MODE || items.length === 0) {
       return;
     }
     const next = await markAllNotificationsRead(items.map((item) => item.id));
@@ -93,6 +106,9 @@ export default function NotificationsScreen() {
 
   const handleClearConfirm = useCallback(async () => {
     setClearOpen(false);
+    if (!UI_PREVIEW_MODE) {
+      return;
+    }
     const next = await clearNotificationInbox();
     setInbox(next);
     setDetails(null);
@@ -104,12 +120,6 @@ export default function NotificationsScreen() {
     setInbox(next);
     showToast('info', 'Demo notification inbox restored.');
   }, [showToast]);
-
-  if (!UI_PREVIEW_MODE) {
-    return (
-      <PlaceholderScreen title="Notification" message="Notifications are not connected yet." withHeader />
-    );
-  }
 
   if (!ready) {
     return (
@@ -143,7 +153,16 @@ export default function NotificationsScreen() {
         ]}
         ListHeaderComponent={
           <View style={styles.headerBlock}>
-            <DemoBanner message="Demo inbox — alerts are fictional. Nothing is pushed to a device." />
+            {UI_PREVIEW_MODE ? (
+              <DemoBanner message="Demo inbox — alerts are fictional. Nothing is pushed to a device." />
+            ) : (
+              <BackendStatusBanner
+                title="Notifications Integration Pending"
+                badgeLabel="Coming Soon"
+                icon="bell"
+                message="Push notification registration and remote inbox APIs are not published yet. Alerts are never fabricated here."
+              />
+            )}
             <View style={styles.actionsRow}>
               <Text style={styles.unreadLabel}>
                 {unreadCount > 0 ? `${unreadCount} unread` : 'All caught up'}
@@ -190,8 +209,12 @@ export default function NotificationsScreen() {
               <AppIcon name="bell" color={colors.textSecondary} size={36} />
             </View>
             <Text style={styles.emptyTitle}>{"You're all caught up!"}</Text>
-            <Text style={styles.emptyBody}>No new notifications right now.</Text>
-            {__DEV__ || UI_PREVIEW_MODE ? (
+            <Text style={styles.emptyBody}>
+              {UI_PREVIEW_MODE
+                ? 'No new notifications right now.'
+                : 'Order updates and store alerts will appear here once push notifications & inbox APIs are connected.'}
+            </Text>
+            {UI_PREVIEW_MODE ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Reset demo notifications"
@@ -202,7 +225,15 @@ export default function NotificationsScreen() {
                 testID="notifications-reset-demo">
                 <Text style={styles.resetLabel}>Reset demo inbox</Text>
               </Pressable>
-            ) : null}
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Notification preferences"
+                onPress={() => router.push(accountRoutes.settings)}
+                style={({ pressed }) => [styles.settingsBtn, pressed && styles.pressed]}>
+                <Text style={styles.settingsBtnLabel}>Notification Settings</Text>
+              </Pressable>
+            )}
           </View>
         }
         showsVerticalScrollIndicator={false}
@@ -317,7 +348,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 28,
-    paddingVertical: 48,
+    paddingVertical: 40,
     gap: 8,
   },
   emptyIcon: {
@@ -355,6 +386,20 @@ const styles = StyleSheet.create({
     fontFamily: fonts.semibold,
     fontSize: 13,
     color: colors.primaryInk,
+  },
+  settingsBtn: {
+    marginTop: 12,
+    minHeight: 44,
+    paddingHorizontal: 20,
+    borderRadius: radii.pill,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  settingsBtnLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 14,
+    color: colors.text,
   },
   modalBackdrop: {
     flex: 1,

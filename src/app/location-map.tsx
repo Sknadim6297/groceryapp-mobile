@@ -2,33 +2,52 @@ import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Platform,
+  Animated,
+  Keyboard,
+  Linking,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { DeliveryDetailsSheet } from '@/components/location/DeliveryDetailsSheet';
 import { DeliveryMap } from '@/components/location/DeliveryMap';
 import { LocationFlowHeader } from '@/components/location/LocationFlowHeader';
 import type { DeliveryMapHandle, MapRegion } from '@/components/location/mapRegion';
+import { picker } from '@/components/location/pickerTheme';
 import { AppIcon } from '@/components/ui/AppIcon';
-import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { useToast } from '@/components/ui/AppToast';
-import { colors, fonts, homeLayout } from '@/constants/theme';
+import { colors, fonts, homeLayout, radii } from '@/constants/theme';
 import { useDeliveryLocation } from '@/context/DeliveryLocationContext';
 import { formatDeliveryAddress } from '@/data/referenceLocations';
 import { useConfirmDeliveryLocation } from '@/hooks/useConfirmDeliveryLocation';
 import { locationRoutes } from '@/navigation/locationRoutes';
-import { readCurrentLocation, reverseGeocodeCoords } from '@/services/location/locationService';
-import type { DeliveryLocation } from '@/types/location';
-import { asManualMapPin, describeDeliveryLocationOrigin } from '@/utils/addressSelectionRules';
-import { distanceKmBetween, formatDistanceKm } from '@/utils/deliveryAddress';
+import {
+  readCurrentLocation,
+  reverseGeocodeCoords,
+  searchDeliveryLocationsDetailed,
+} from '@/services/location/locationService';
+import type { DeliveryLocation, LocationSearchResult } from '@/types/location';
+import { asManualMapPin } from '@/utils/addressSelectionRules';
+import {
+  addressTrustOf,
+  applyDeliveryDetails,
+  deliveryDetailsOf,
+  hasDeliveryDetails,
+  normalizeDeliveryDetails,
+  type DeliveryDetails,
+} from '@/utils/deliveryDetails';
 import { isValidMapCoordinate, regionsNearlyEqual } from '@/utils/mapCameraGuards';
-import { openExternalNavigation } from '@/utils/openExternalNavigation';
+import { decideRegionChange, shouldApplyGpsResult } from '@/utils/mapPinDecision';
 
-/** Default to Mayapur / Nadia — not Kolkata CBD — when no prior selection. */
+/**
+ * Camera-only starting view (store area) when nothing is selected yet. It is NEVER turned into a
+ * delivery pin or address — only a customer gesture, GPS fix or search pick creates the pin.
+ */
 const DEFAULT_REGION: MapRegion = {
   latitude: 23.4241,
   longitude: 88.3915,
@@ -38,6 +57,20 @@ const DEFAULT_REGION: MapRegion = {
 
 const REVERSE_DEBOUNCE_MS = 450;
 const PROGRAMMATIC_LOCK_MS = 700;
+const SEARCH_DEBOUNCE_MS = 350;
+const PIN_HEIGHT = 58;
+const SEARCH_HEIGHT = 44;
+
+type GpsIssue = 'denied' | 'services-off' | 'timeout' | 'unavailable' | 'coarse';
+
+const GPS_ISSUE_COPY: Record<GpsIssue, string> = {
+  coarse:
+    'Precise location is off, so Android only gave an approximate area (can be 1–3 km away). Turn on "Use precise location" for Mayapur Bazaar, or drag the map so the pin is on your door.',
+  denied: 'Location permission is off. Allow location for Mayapur Bazaar, or move the pin yourself.',
+  'services-off': 'GPS is turned off. Turn on location services, or move the pin yourself.',
+  timeout: 'Could not get a GPS fix in time. Move outdoors and retry, or move the pin yourself.',
+  unavailable: 'Could not read your location. Retry, or move the pin yourself.',
+};
 
 function buildInitialRegion(selection: DeliveryLocation | null): MapRegion {
   if (isValidMapCoordinate(selection?.latitude, selection?.longitude)) {
@@ -54,7 +87,7 @@ function buildInitialRegion(selection: DeliveryLocation | null): MapRegion {
 export default function LocationMapScreen() {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
-  const { selection, setSelection } = useDeliveryLocation();
+  const { selection, setSelection, addressBookPick } = useDeliveryLocation();
   const { confirmLocation, isBusy } = useConfirmDeliveryLocation();
   const mapRef = useRef<DeliveryMapHandle | null>(null);
   const reverseRequestId = useRef(0);
@@ -67,25 +100,49 @@ export default function LocationMapScreen() {
       : null,
   );
   const gpsInFlight = useRef(false);
+  const autoLocateRan = useRef(false);
+  /** Counts customer pin moves so a slow automatic GPS fix cannot overwrite them. */
+  const manualMoves = useRef(0);
 
   // initialRegion is captured once — never fed back from onRegionChangeComplete.
   const [initialRegion] = useState<MapRegion>(() => buildInitialRegion(selection));
   const [preview, setPreview] = useState<DeliveryLocation | null>(selection);
-  const [deviceOrigin, setDeviceOrigin] = useState<DeliveryLocation | null>(
+  const [, setDeviceOrigin] = useState<DeliveryLocation | null>(
     selection?.source === 'gps' ? selection : null,
   );
   const [resolving, setResolving] = useState(false);
   const [fetchingGps, setFetchingGps] = useState(false);
+  const [gpsIssue, setGpsIssue] = useState<GpsIssue | null>(null);
   const [geocodeError, setGeocodeError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const [query, setQuery] = useState(selection?.locality || selection?.label || '');
   const [pendingRetry, setPendingRetry] = useState<MapRegion | null>(null);
   const [userLocationEnabled, setUserLocationEnabled] = useState(false);
 
-  const distanceKm = deviceOrigin && preview ? distanceKmBetween(deviceOrigin, preview) : null;
-  const accuracyLabel = Platform.OS === 'web' ? 'Browser' : 'GPS';
+  // Customer-typed details survive pin moves; they are never derived from GPS or geocoding.
+  const [details, setDetails] = useState<DeliveryDetails>(() => deliveryDetailsOf(selection));
+  const [detailsReviewed, setDetailsReviewed] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsNonce, setDetailsNonce] = useState(0);
 
-  // Warm permission once so the MapLibre user location layer can show without crashing on deny.
+  // Inline on-device search. Google Places autocomplete stays off until the backend proxy exists.
+  const [searchText, setSearchText] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [searchOutcome, setSearchOutcome] = useState<{
+    query: string;
+    results: LocationSearchResult[];
+    failed: boolean;
+  }>({ query: '', results: [], failed: false });
+  const trimmedSearch = searchText.trim();
+  const activeSearch = trimmedSearch.length >= 2 ? trimmedSearch : '';
+  const searchLoading = activeSearch !== '' && searchOutcome.query !== activeSearch;
+
+  // Center pin lifts while the map is dragged.
+  const [pinLift] = useState(() => new Animated.Value(0));
+
+  const trust = addressTrustOf(preview);
+  const searchOpen = searchFocused && trimmedSearch.length > 0;
+
+  // Warm permission once so the user-location layer only shows after the customer allowed it.
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -93,8 +150,14 @@ export default function LocationMapScreen() {
         const { status } = await import('expo-location').then((Location) =>
           Location.getForegroundPermissionsAsync(),
         );
-        if (!cancelled && status === 'granted') {
-          setUserLocationEnabled(true);
+        if (cancelled || status !== 'granted') {
+          return;
+        }
+        setUserLocationEnabled(true);
+        // One automatic fix, only when permission was already granted and nothing is pinned yet.
+        if (!autoLocateRan.current && !lastResolvedCoords.current) {
+          autoLocateRan.current = true;
+          void goToCurrentLocation('auto');
         }
       } catch {
         // Permission probe failed — keep showsUserLocation off.
@@ -103,6 +166,7 @@ export default function LocationMapScreen() {
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -115,6 +179,31 @@ export default function LocationMapScreen() {
       reverseRequestId.current += 1;
     };
   }, []);
+
+  useEffect(() => {
+    if (!activeSearch) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      const bias = lastResolvedCoords.current ?? undefined;
+      searchDeliveryLocationsDetailed(activeSearch, bias)
+        .then((outcome) => {
+          if (!cancelled) {
+            setSearchOutcome({ query: activeSearch, results: outcome.results, failed: outcome.failed });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setSearchOutcome({ query: activeSearch, results: [], failed: true });
+          }
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeSearch]);
 
   const applyResolved = useCallback(
     (location: DeliveryLocation, coords: { latitude: number; longitude: number }) => {
@@ -133,22 +222,8 @@ export default function LocationMapScreen() {
             };
       setPreview(pinned);
       setSelection(pinned);
-      setQuery(pinned.locality || pinned.label);
       setGeocodeError(null);
       setPendingRetry(null);
-      if (__DEV__) {
-        console.info('[location-map:preview]', {
-          source: pinned.source,
-          fixKind: pinned.fixKind,
-          lat: pinned.latitude,
-          lng: pinned.longitude,
-          accuracyMeters: pinned.accuracyMeters,
-          fixAgeMs: pinned.fixAgeMs,
-          approximate: pinned.approximate,
-          note: pinned.fixNote,
-          platform: Platform.OS,
-        });
-      }
     },
     [setSelection],
   );
@@ -177,7 +252,6 @@ export default function LocationMapScreen() {
           { latitude: next.latitude, longitude: next.longitude },
         );
         setSelection(pinned);
-        setQuery(pinned.locality || pinned.label);
         return pinned;
       });
     },
@@ -207,7 +281,7 @@ export default function LocationMapScreen() {
         if (outcome.status !== 'ready') {
           // Keep the customer's pin coordinates even when reverse geocode fails.
           applyCoordinateOnlyPin(next);
-          setGeocodeError('Address could not be resolved. You can retry or Set Location with coordinates.');
+          setGeocodeError('Address could not be found for this pin. Retry, or confirm with the pin location.');
           setPendingRetry(next);
           return;
         }
@@ -217,7 +291,7 @@ export default function LocationMapScreen() {
           return;
         }
         applyCoordinateOnlyPin(next);
-        setGeocodeError('Address lookup failed. Retry when the network is available.');
+        setGeocodeError('Address lookup failed. Check your connection and retry.');
         setPendingRetry(next);
       } finally {
         if (mounted.current && requestId === reverseRequestId.current) {
@@ -244,48 +318,52 @@ export default function LocationMapScreen() {
     const nextRegion: MapRegion = {
       latitude: coords.latitude,
       longitude: coords.longitude,
-      latitudeDelta: 0.01,
-      longitudeDelta: 0.01,
+      latitudeDelta: 0.006,
+      longitudeDelta: 0.006,
     };
     programmaticUntil.current = Date.now() + PROGRAMMATIC_LOCK_MS;
     mapRef.current?.animateToRegion(nextRegion, 420);
     return nextRegion;
   }, []);
 
+  const dropPin = useCallback(() => {
+    Animated.spring(pinLift, { toValue: 0, useNativeDriver: true, friction: 6, tension: 140 }).start();
+  }, [pinLift]);
+
+  const liftPin = useCallback(() => {
+    Animated.spring(pinLift, { toValue: -14, useNativeDriver: true, friction: 7, tension: 160 }).start();
+  }, [pinLift]);
+
   const onRegionChangeComplete = useCallback(
     (next: MapRegion, isGesture: boolean | undefined) => {
-      if (!isValidMapCoordinate(next.latitude, next.longitude)) {
+      dropPin();
+      const decision = decideRegionChange({
+        center: next,
+        isGesture,
+        now: Date.now(),
+        programmaticUntil: programmaticUntil.current,
+        lastResolved: lastResolvedCoords.current,
+      });
+      if (decision.action !== 'resolve-manual') {
         return;
       }
-
-      const programmatic = Date.now() < programmaticUntil.current;
-      // Prefer explicit gesture flag when the map provides it (native + web MapLibre).
-      if (isGesture === false || (isGesture === undefined && programmatic)) {
-        // Programmatic settle after GPS/search center — only resolve if we lack a preview.
-        if (!preview || !lastResolvedCoords.current) {
-          scheduleReverseGeocode(next, 'map', 120);
-        }
-        return;
-      }
-
-      if (lastResolvedCoords.current && regionsNearlyEqual(lastResolvedCoords.current, next)) {
-        return;
-      }
-
+      manualMoves.current += 1;
       scheduleReverseGeocode(next, 'map');
     },
-    [preview, scheduleReverseGeocode],
+    [dropPin, scheduleReverseGeocode],
   );
 
-  async function goToCurrentLocation() {
+  async function goToCurrentLocation(trigger: 'auto' | 'user' = 'user') {
     if (isBusy() || confirming || gpsInFlight.current || fetchingGps) {
       return;
     }
     gpsInFlight.current = true;
+    const movesAtStart = manualMoves.current;
     setFetchingGps(true);
+    setGpsIssue(null);
     setGeocodeError(null);
     try {
-      const outcome = await readCurrentLocation();
+      const outcome = await readCurrentLocation({ isCancelled: () => !mounted.current });
       if (!mounted.current) {
         return;
       }
@@ -294,42 +372,59 @@ export default function LocationMapScreen() {
         isValidMapCoordinate(outcome.location.latitude, outcome.location.longitude);
 
       if (!hasFix) {
-        const message =
-          outcome.status === 'denied'
-            ? 'Location permission was denied. Enable location for Mayapur Bazaar in Settings.'
-            : outcome.status === 'services-off'
-              ? 'Turn on location services, then try again.'
-              : outcome.status === 'timeout'
-                ? 'Finding your location took too long. Move outdoors and retry.'
-                : 'Could not read a fresh GPS fix. Try again.';
-        showToast('error', message);
-        setGeocodeError(message);
+        // No fallback position: the pin stays where it is (or unset) and the customer is told why.
+        const issue: GpsIssue =
+          outcome.status === 'denied' ||
+          outcome.status === 'services-off' ||
+          outcome.status === 'timeout'
+            ? outcome.status
+            : 'unavailable';
+        setGpsIssue(issue);
         return;
-      }
-
-      if (outcome.status === 'approximate-permission') {
-        showToast(
-          'error',
-          outcome.location.fixNote ??
-            (Platform.OS === 'ios'
-              ? 'Precise Location is off. Enable Precise Location for Mayapur Bazaar in Settings.'
-              : 'Precise location is off. Choose Precise / Fine location for Mayapur Bazaar in Settings.'),
-        );
-      } else if (outcome.location.approximate && outcome.location.accuracyMeters != null) {
-        showToast(
-          'error',
-          `Location accuracy is low (±${Math.round(outcome.location.accuracyMeters)} m). Move outdoors or adjust your delivery pin.`,
-        );
       }
 
       const coords = {
         latitude: outcome.location.latitude!,
         longitude: outcome.location.longitude!,
       };
-      setDeviceOrigin(outcome.location);
       setUserLocationEnabled(true);
+
+      if (outcome.status === 'approximate-permission' && outcome.reason === 'coarse-permission') {
+        // Android deliberately offsets Approximate locations by up to ~3 km: never pin that as the
+        // delivery address. Show the area so the customer can drag to their door.
+        setGpsIssue('coarse');
+        if (!lastResolvedCoords.current) {
+          programmaticUntil.current = Date.now() + PROGRAMMATIC_LOCK_MS;
+          mapRef.current?.animateToRegion(
+            { ...coords, latitudeDelta: 0.03, longitudeDelta: 0.03 },
+            420,
+          );
+        }
+        return;
+      }
+
+      if (!shouldApplyGpsResult({ trigger, manualMovesAtStart: movesAtStart, manualMovesNow: manualMoves.current })) {
+        // The customer moved the pin while the automatic fix was in flight — keep their choice.
+        setDeviceOrigin(outcome.location);
+        return;
+      }
+
+      if (outcome.status === 'approximate-permission') {
+        showToast(
+          'error',
+          outcome.location.fixNote ?? 'Your phone gave an approximate position. Drag the map so the pin is on your door.',
+        );
+      }
+
+      setDeviceOrigin(outcome.location);
+      // A newer GPS pick supersedes any pending map-drag reverse geocode.
+      if (reverseTimer.current) {
+        clearTimeout(reverseTimer.current);
+      }
+      reverseRequestId.current += 1;
+      setResolving(false);
       applyResolved(outcome.location, coords);
-      // Single camera move. Do not also set controlled region state.
+      // Single camera move to the exact fix. Do not also set controlled region state.
       centerMapOnce(coords);
     } finally {
       gpsInFlight.current = false;
@@ -339,49 +434,49 @@ export default function LocationMapScreen() {
     }
   }
 
-  function recenterOnDevice() {
-    if (
-      deviceOrigin &&
-      isValidMapCoordinate(deviceOrigin.latitude, deviceOrigin.longitude)
-    ) {
-      centerMapOnce({
-        latitude: deviceOrigin.latitude!,
-        longitude: deviceOrigin.longitude!,
-      });
+  function selectSearchResult(result: LocationSearchResult) {
+    const location = result.location;
+    if (!isValidMapCoordinate(location.latitude, location.longitude)) {
+      showToast('error', 'That result has no map position. Try another.');
       return;
     }
-    void goToCurrentLocation();
+    Keyboard.dismiss();
+    setSearchText('');
+    setSearchFocused(false);
+    if (reverseTimer.current) {
+      clearTimeout(reverseTimer.current);
+    }
+    // A newer pick supersedes any in-flight reverse geocode.
+    reverseRequestId.current += 1;
+    setResolving(false);
+    setGpsIssue(null);
+    const coords = { latitude: location.latitude!, longitude: location.longitude! };
+    applyResolved(location, coords);
+    centerMapOnce(coords);
   }
 
-  async function navigateToPin() {
-    if (!preview || !isValidMapCoordinate(preview.latitude, preview.longitude)) {
-      showToast('error', 'Set a delivery pin with coordinates first.');
-      return;
-    }
-    const result = await openExternalNavigation({
-      latitude: preview.latitude!,
-      longitude: preview.longitude!,
-      label: preview.locality || preview.label,
-    });
-    if (!result.ok) {
-      showToast('error', result.message);
-    }
+  function openDetails() {
+    setDetailsNonce((value) => value + 1);
+    setDetailsOpen(true);
   }
 
-  async function onSetLocation() {
-    if (!preview || confirming || isBusy() || resolving) {
+  async function confirmWith(nextDetails: DeliveryDetails) {
+    if (!preview || confirming || isBusy()) {
       return;
     }
-    if (
-      preview.source !== 'manual' &&
-      !isValidMapCoordinate(preview.latitude, preview.longitude)
-    ) {
+    if (!isValidMapCoordinate(preview.latitude, preview.longitude)) {
       showToast('error', 'Select a point on the map first.');
       return;
     }
     setConfirming(true);
     try {
-      await confirmLocation(preview);
+      // In the address-book flow the address form collects house/building itself.
+      const typed = hasDeliveryDetails(nextDetails) || nextDetails.landmark || nextDetails.instructions;
+      const location =
+        addressBookPick && !typed
+          ? { ...preview, addressConfirmed: true }
+          : applyDeliveryDetails(preview, nextDetails, { confirmed: true });
+      await confirmLocation(location);
     } finally {
       if (mounted.current) {
         setConfirming(false);
@@ -389,186 +484,250 @@ export default function LocationMapScreen() {
     }
   }
 
+  function onSetLocation() {
+    if (!preview || confirming || isBusy() || resolving) {
+      return;
+    }
+    if (!isValidMapCoordinate(preview.latitude, preview.longitude)) {
+      showToast('error', 'Select a point on the map first.');
+      return;
+    }
+    // Address-book add still needs house/building once; regular delivery pick sets the pin directly.
+    if (addressBookPick && !detailsReviewed) {
+      openDetails();
+      return;
+    }
+    void confirmWith(details);
+  }
+
+  function onDetailsConfirmed(next: DeliveryDetails) {
+    const normalized = normalizeDeliveryDetails(next);
+    setDetails(normalized);
+    setDetailsReviewed(true);
+    setDetailsOpen(false);
+    void confirmWith(normalized);
+  }
+
+  function goBack() {
+    if (router.canGoBack()) {
+      router.back();
+      return;
+    }
+    router.replace(locationRoutes.search);
+  }
+
+  const hasPin = isValidMapCoordinate(preview?.latitude, preview?.longitude);
+  const addressText = preview ? formatDeliveryAddress(preview) : '';
+  const placeTitle =
+    (preview?.locality?.trim() ||
+      preview?.label?.trim() ||
+      preview?.city?.trim() ||
+      (resolving ? 'Finding address…' : 'Move the pin')) ?? 'Move the pin';
+  const canSet = Boolean(preview) && hasPin && !confirming && !resolving;
+
+  const issueMessage = gpsIssue ? GPS_ISSUE_COPY[gpsIssue] : geocodeError;
+  const issueAction: { label: string; run: () => void } | null = gpsIssue
+    ? gpsIssue === 'denied' || gpsIssue === 'services-off' || gpsIssue === 'coarse'
+      ? { label: 'Settings', run: () => void Linking.openSettings() }
+      : { label: 'Retry', run: () => void goToCurrentLocation() }
+    : pendingRetry
+      ? { label: 'Retry', run: () => void runReverseGeocode(pendingRetry, 'map') }
+      : null;
+
   return (
     <View style={styles.screen}>
-      <LocationFlowHeader title="Select Delivery Location" fallbackHref={locationRoutes.search} />
+      <LocationFlowHeader
+        title="Select Delivery Location"
+        fallbackHref={locationRoutes.search}
+        onBack={goBack}
+        variant="brand"
+      />
 
-      <View style={styles.mapArea}>
-        <DeliveryMap
-          ref={mapRef}
-          initialRegion={initialRegion}
-          onRegionChangeComplete={onRegionChangeComplete}
-          showsUserLocation={userLocationEnabled}
-        />
-
-        <View pointerEvents="box-none" style={styles.overlayTop}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Change search"
-            onPress={() => router.replace(locationRoutes.search)}
-            style={styles.searchOverlay}>
-            <AppIcon name="search" color={colors.textSecondary} size={18} />
-            <Text numberOfLines={1} style={styles.searchOverlayText}>
-              {query || 'Search for location'}
-            </Text>
-            <AppIcon name="pencil" color={colors.primaryInk} size={18} />
-          </Pressable>
-        </View>
-
-        <View pointerEvents="none" style={styles.centerPinWrap}>
-          <View style={styles.tooltip}>
-            <Text style={styles.tooltipText}>Drag the map to adjust location</Text>
-            <Text style={styles.tooltipSub}>Your order will be delivered here.</Text>
-          </View>
-          <View style={styles.pin}>
-            <AppIcon name="stores" color={colors.white} size={18} />
-          </View>
-          <View style={styles.pinStem} />
-        </View>
-
-        <View style={styles.fabColumn} pointerEvents="box-none">
-          {preview?.accuracyMeters != null && Number.isFinite(preview.accuracyMeters) ? (
-            <View style={styles.accuracyBadge} accessibilityRole="text">
-              <Text style={styles.accuracyText}>
-                {accuracyLabel} ±{Math.round(preview.accuracyMeters)} m
-                {preview.approximate || Platform.OS === 'web' ? ' · not exact' : ''}
-                {preview.fixKind ? ` · ${preview.fixKind}` : ''}
-              </Text>
-            </View>
-          ) : Platform.OS === 'web' && preview?.source === 'gps' ? (
-            <View style={styles.accuracyBadge} accessibilityRole="text">
-              <Text style={styles.accuracyText}>Browser location · approximate · not exact</Text>
-            </View>
+      <View style={styles.panel}>
+        <View style={styles.searchBar}>
+          <AppIcon name="search" color={colors.textSecondary} size={18} />
+          <TextInput
+            value={searchText}
+            onChangeText={setSearchText}
+            onFocus={() => setSearchFocused(true)}
+            onBlur={() => setSearchFocused(false)}
+            placeholder="Search for location"
+            placeholderTextColor={colors.textSecondary}
+            accessibilityLabel="Search for location"
+            autoCorrect={false}
+            returnKeyType="search"
+            style={styles.searchInput}
+          />
+          {searchText.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              hitSlop={8}
+              onPress={() => setSearchText('')}>
+              <AppIcon name="close" color={colors.textSecondary} size={16} />
+            </Pressable>
           ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Retry location"
-            disabled={fetchingGps}
-            onPress={() => {
-              void goToCurrentLocation();
-            }}
-            style={({ pressed }) => [styles.locateFab, pressed && styles.pressed, fetchingGps && styles.fabBusy]}>
-            {fetchingGps ? (
-              <ActivityIndicator color={colors.success} />
+        </View>
+
+        {searchOpen ? (
+          <View style={styles.results} testID="location-search-results">
+            {trimmedSearch.length < 2 ? (
+              <Text style={styles.resultsMessage}>Type at least 2 letters to search.</Text>
+            ) : searchLoading ? (
+              <View style={styles.resultsRow}>
+                <ActivityIndicator color={picker.brandInk} />
+                <Text style={styles.resultsMessage}>Searching…</Text>
+              </View>
+            ) : searchOutcome.failed ? (
+              <Text accessibilityRole="alert" style={[styles.resultsMessage, styles.resultsError]}>
+                Search unavailable. Drag the map pin instead.
+              </Text>
+            ) : searchOutcome.results.length === 0 ? (
+              <Text style={styles.resultsMessage}>No places found. Try another area or drag the pin.</Text>
             ) : (
-              <AppIcon name="stores" color={colors.success} size={20} />
+              <ScrollView keyboardShouldPersistTaps="handled" style={styles.resultsScroll}>
+                {searchOutcome.results.map((result) => (
+                  <Pressable
+                    key={result.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Use ${result.title}`}
+                    onPress={() => selectSearchResult(result)}
+                    style={({ pressed }) => [styles.resultItem, pressed && styles.pressed]}>
+                    <AppIcon name="mapPin" color={picker.brandInk} size={18} />
+                    <View style={styles.resultCopy}>
+                      <Text numberOfLines={1} style={styles.resultTitle}>
+                        {result.title}
+                      </Text>
+                      <Text numberOfLines={2} style={styles.resultSubtitle}>
+                        {result.subtitle}
+                      </Text>
+                    </View>
+                  </Pressable>
+                ))}
+              </ScrollView>
             )}
-            <Text style={styles.locateLabel}>{fetchingGps ? 'Improving GPS…' : 'Retry Location'}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Recenter map on current location"
-            disabled={fetchingGps}
-            onPress={recenterOnDevice}
-            style={({ pressed }) => [styles.locateFab, pressed && styles.pressed]}>
-            <AppIcon name="homeFocused" color={colors.primaryInk} size={18} />
-            <Text style={styles.locateLabel}>Recenter</Text>
-          </Pressable>
-        </View>
-      </View>
-
-      <View style={styles.distanceSlot}>
-        {preview?.approximate || (preview?.accuracyMeters != null && preview.accuracyMeters > 100) ? (
-          <View style={styles.distanceBanner}>
-            <Text style={styles.distanceText}>
-              {Platform.OS === 'web' && (preview?.source === 'gps' || preview?.fixKind === 'network-or-coarse')
-                ? `Browser location is approximate${
-                    preview.accuracyMeters != null ? ` (±${Math.round(preview.accuracyMeters)} m)` : ''
-                  }. Wi‑Fi/IP fixes can be 1–5 km off — drag the pin to your door and confirm. Never treat this as exact GPS.`
-                : `Location accuracy is low${
-                    preview.accuracyMeters != null ? ` (±${Math.round(preview.accuracyMeters)} m)` : ''
-                  }. Move outdoors or adjust your delivery pin. Never treat this as an exact doorstep.`}
-            </Text>
-          </View>
-        ) : distanceKm != null && distanceKm >= 1 ? (
-          <View style={styles.distanceBanner}>
-            <Text style={styles.distanceText}>
-              Pin location is <Text style={styles.distanceStrong}>{formatDistanceKm(distanceKm)}</Text> away from
-              your current location.
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.distancePlaceholder} />
-        )}
-      </View>
-
-      <View style={[styles.confirmPanel, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-        <View style={styles.previewRow}>
-          <View style={styles.previewIcon}>
-            <AppIcon name="stores" color={colors.text} size={18} />
-          </View>
-          <View style={styles.previewCopy}>
-            <View style={styles.previewTextBlock}>
-              <Text numberOfLines={1} style={styles.previewTitle}>
-                {preview?.locality || preview?.label || 'Selected location'}
-              </Text>
-              <Text numberOfLines={2} style={styles.previewBody}>
-                {preview ? formatDeliveryAddress(preview) : 'Move the map to choose a delivery point.'}
-              </Text>
-              {preview ? (
-                <Text numberOfLines={1} style={styles.coordsText}>
-                  {describeDeliveryLocationOrigin(preview)}
-                  {isValidMapCoordinate(preview.latitude, preview.longitude)
-                    ? ` · ${preview.latitude!.toFixed(5)}, ${preview.longitude!.toFixed(5)}`
-                    : ''}
-                  {preview.landmark ? ` · ${preview.landmark}` : ''}
-                </Text>
-              ) : null}
-            </View>
-            {resolving ? <ActivityIndicator color={colors.primaryInk} style={styles.previewSpinner} /> : null}
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Change location search"
-            onPress={() => router.replace(locationRoutes.search)}
-            hitSlop={8}>
-            <Text style={styles.change}>Change</Text>
-          </Pressable>
-        </View>
-        {geocodeError ? (
-          <View style={styles.errorRow}>
-            <Text accessibilityRole="alert" style={styles.errorText}>
-              {geocodeError}
-            </Text>
-            {pendingRetry ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Retry address lookup"
-                onPress={() => {
-                  void runReverseGeocode(pendingRetry, 'map');
-                }}>
-                <Text style={styles.retry}>Retry</Text>
-              </Pressable>
-            ) : null}
           </View>
         ) : null}
-        <View style={styles.actionRow}>
+
+        <View style={styles.mapArea}>
+          <DeliveryMap
+            ref={mapRef}
+            initialRegion={initialRegion}
+            onRegionChangeComplete={onRegionChangeComplete}
+            onDragStart={liftPin}
+            showsUserLocation={userLocationEnabled}
+          />
+
+          <View pointerEvents="none" style={styles.pinLayer}>
+            <Animated.View style={[styles.pinGroup, { transform: [{ translateY: pinLift }] }]}>
+              <View style={styles.pinTip}>
+                <Text style={styles.pinTipTitle}>Order will be delivered here</Text>
+                <Text style={styles.pinTipSub}>Drag the map to adjust</Text>
+              </View>
+              <View style={styles.pinTipArrow} />
+              <View style={styles.pinHead} />
+              <View style={styles.pinStem} />
+            </Animated.View>
+            <View style={styles.pinShadow} />
+          </View>
+
+          {!searchOpen ? (
+            <View style={styles.locateWrap} pointerEvents="box-none">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Go to current location"
+                disabled={fetchingGps}
+                onPress={() => {
+                  void goToCurrentLocation();
+                }}
+                style={({ pressed }) => [styles.locateBtn, pressed && styles.pressed]}
+                testID="go-to-current-location">
+                {fetchingGps ? (
+                  <ActivityIndicator color={picker.brandInk} />
+                ) : (
+                  <AppIcon name="crosshair" color={picker.brandInk} size={18} />
+                )}
+                <Text style={styles.locateLabel}>
+                  {fetchingGps ? 'Finding…' : 'Go to current location'}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
+
+        <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+          <View style={styles.addressRow}>
+            <AppIcon name="mapPin" color={colors.ink} size={20} />
+            <View style={styles.addressCopy}>
+              <Text numberOfLines={1} style={styles.placeTitle}>
+                {placeTitle}
+              </Text>
+              <Text numberOfLines={2} style={styles.placeSub}>
+                {resolving && preview
+                  ? 'Updating address…'
+                  : addressText || 'Drag the map so the pin sits on your door'}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Change location"
+              onPress={goBack}
+              style={({ pressed }) => [styles.changeBtn, pressed && styles.pressed]}>
+              <Text style={styles.changeLabel}>Change</Text>
+            </Pressable>
+          </View>
+
+          {issueMessage ? (
+            <View style={styles.notice}>
+              <Text accessibilityRole="alert" style={styles.noticeText} numberOfLines={3}>
+                {issueMessage}
+              </Text>
+              {issueAction ? (
+                <Pressable accessibilityRole="button" onPress={issueAction.run} hitSlop={8}>
+                  <Text style={styles.noticeAction}>{issueAction.label}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Navigate to this pin in Maps"
-            disabled={!preview || !isValidMapCoordinate(preview.latitude, preview.longitude)}
-            onPress={() => {
-              void navigateToPin();
-            }}
-            style={({ pressed }) => [
-              styles.navigateBtn,
-              pressed && styles.pressed,
-              (!preview || !isValidMapCoordinate(preview.latitude, preview.longitude)) && styles.navigateDisabled,
-            ]}>
-            <Text style={styles.navigateLabel}>Navigate</Text>
+            accessibilityLabel="Set Location"
+            accessibilityState={{ disabled: !canSet, busy: confirming }}
+            disabled={!canSet}
+            onPress={onSetLocation}
+            style={({ pressed }) => [styles.cta, pressed && styles.pressed, !canSet && styles.ctaDisabled]}
+            testID="set-delivery-location">
+            {confirming ? (
+              <ActivityIndicator color={colors.ink} />
+            ) : (
+              <Text style={styles.ctaLabel}>Set Location</Text>
+            )}
           </Pressable>
-          <View style={styles.setLocationWrap}>
-            <PrimaryButton
-              label={confirming ? 'Setting…' : 'Set Location'}
-              accessibilityLabel="Set Location"
-              disabled={!preview || confirming}
-              onPress={() => {
-                void onSetLocation();
-              }}
-            />
-          </View>
         </View>
       </View>
+
+      <DeliveryDetailsSheet
+        key={detailsNonce}
+        visible={detailsOpen}
+        initial={details}
+        addressText={addressText || 'Pinned location'}
+        approximate={trust !== 'confirmed'}
+        busy={confirming}
+        confirmLabel={addressBookPick ? 'Save details' : 'Confirm & Set Location'}
+        onConfirm={(next) => {
+          if (addressBookPick) {
+            const normalized = normalizeDeliveryDetails(next);
+            setDetails(normalized);
+            setDetailsReviewed(true);
+            setDetailsOpen(false);
+            void confirmWith(normalized);
+            return;
+          }
+          onDetailsConfirmed(next);
+        }}
+        onClose={() => setDetailsOpen(false)}
+      />
     </View>
   );
 }
@@ -576,256 +735,270 @@ export default function LocationMapScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: colors.white,
+    backgroundColor: colors.ink,
   },
-  mapArea: {
+  panel: {
     flex: 1,
-    minHeight: 280,
-    backgroundColor: colors.softBackground,
-  },
-  overlayTop: {
-    position: 'absolute',
-    top: 12,
-    left: 16,
-    right: 16,
-  },
-  searchOverlay: {
-    minHeight: 48,
-    borderRadius: 14,
     backgroundColor: colors.white,
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    overflow: 'hidden',
+    maxWidth: homeLayout.maxWidth,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  searchBar: {
+    marginHorizontal: 14,
+    marginTop: 12,
+    marginBottom: 8,
+    minHeight: SEARCH_HEIGHT,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: colors.border,
+    backgroundColor: colors.white,
     paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
-  searchOverlayText: {
+  searchInput: {
     flex: 1,
+    minWidth: 0,
     fontFamily: fonts.medium,
+    fontSize: 15,
+    color: colors.text,
+    paddingVertical: 10,
+  },
+  results: {
+    marginHorizontal: 14,
+    marginBottom: 8,
+    borderRadius: 12,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.border,
+    maxHeight: 220,
+    overflow: 'hidden',
+  },
+  resultsScroll: {
+    maxHeight: 210,
+  },
+  resultsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  resultsMessage: {
+    fontFamily: fonts.regular,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.textSecondary,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  resultsError: {
+    color: colors.danger,
+    fontFamily: fonts.medium,
+  },
+  resultItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  resultCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  resultTitle: {
+    fontFamily: fonts.semibold,
     fontSize: 14,
     color: colors.text,
   },
-  centerPinWrap: {
+  resultSubtitle: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.textSecondary,
+  },
+  mapArea: {
+    flex: 1,
+    backgroundColor: colors.softBackground,
+  },
+  pinLayer: {
     ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 28,
   },
-  tooltip: {
-    maxWidth: 240,
-    backgroundColor: colors.text,
+  pinGroup: {
+    alignItems: 'center',
+    height: PIN_HEIGHT + 52,
+    marginBottom: PIN_HEIGHT,
+  },
+  pinTip: {
+    maxWidth: 200,
+    backgroundColor: colors.ink,
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    marginBottom: 8,
+    marginBottom: 6,
   },
-  tooltipText: {
-    fontFamily: fonts.semibold,
+  pinTipTitle: {
+    fontFamily: fonts.bold,
     fontSize: 12,
-    lineHeight: 16,
+    lineHeight: 15,
     color: colors.white,
     textAlign: 'center',
   },
-  tooltipSub: {
+  pinTipSub: {
     marginTop: 2,
     fontFamily: fonts.regular,
     fontSize: 11,
     lineHeight: 14,
-    color: 'rgba(255,255,255,0.85)',
+    color: 'rgba(255,255,255,0.78)',
     textAlign: 'center',
   },
-  pin: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: colors.success,
-    alignItems: 'center',
-    justifyContent: 'center',
+  pinTipArrow: {
+    width: 10,
+    height: 10,
+    backgroundColor: colors.ink,
+    transform: [{ rotate: '45deg' }],
+    marginTop: -10,
+    marginBottom: 6,
+  },
+  pinHead: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: picker.brand,
     borderWidth: 3,
     borderColor: colors.white,
   },
   pinStem: {
     width: 3,
-    height: 12,
-    backgroundColor: colors.success,
-    marginTop: -2,
+    height: 14,
+    borderRadius: 2,
+    backgroundColor: picker.brand,
+    marginTop: -1,
   },
-  fabColumn: {
+  pinShadow: {
     position: 'absolute',
-    right: 16,
-    bottom: 16,
-    alignItems: 'flex-end',
-    gap: 8,
+    width: 14,
+    height: 6,
+    borderRadius: 7,
+    backgroundColor: 'rgba(0,0,0,0.28)',
   },
-  accuracyBadge: {
-    borderRadius: 12,
-    backgroundColor: 'rgba(17, 24, 39, 0.86)',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+  locateWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 14,
+    alignItems: 'center',
   },
-  accuracyText: {
-    fontFamily: fonts.medium,
-    fontSize: 11,
-    lineHeight: 14,
-    color: colors.white,
-  },
-  locateFab: {
-    borderRadius: 22,
+  locateBtn: {
+    minHeight: 40,
+    borderRadius: radii.pill,
     backgroundColor: colors.white,
     borderWidth: 1,
     borderColor: colors.border,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
   locateLabel: {
-    fontFamily: fonts.semibold,
-    fontSize: 12,
-    color: colors.text,
-  },
-  coordsText: {
-    marginTop: 2,
-    fontFamily: fonts.regular,
-    fontSize: 11,
-    lineHeight: 14,
-    color: colors.textSecondary,
-  },
-  actionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  navigateBtn: {
-    minHeight: 48,
-    paddingHorizontal: 14,
-    borderRadius: 14,
-    borderWidth: 1.5,
-    borderColor: colors.success,
-    backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  navigateDisabled: {
-    opacity: 0.45,
-  },
-  navigateLabel: {
     fontFamily: fonts.bold,
-    fontSize: 14,
-    color: colors.success,
-  },
-  setLocationWrap: {
-    flex: 1,
-  },
-  distanceSlot: {
-    minHeight: 34,
-  },
-  distancePlaceholder: {
-    height: 34,
-  },
-  distanceBanner: {
-    minHeight: 34,
-    justifyContent: 'center',
-    backgroundColor: '#FFF7ED',
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderColor: '#FDBA74',
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-  },
-  distanceText: {
-    fontFamily: fonts.regular,
-    fontSize: 12,
+    fontSize: 13,
     lineHeight: 16,
-    color: colors.text,
-    textAlign: 'center',
+    color: picker.brandInk,
   },
-  distanceStrong: {
-    fontFamily: fonts.bold,
-  },
-  confirmPanel: {
-    width: '100%',
-    maxWidth: homeLayout.maxWidth,
-    alignSelf: 'center',
+  footer: {
     backgroundColor: colors.white,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    gap: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  previewRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    borderTopColor: colors.borderSubtle,
+    paddingHorizontal: 14,
+    paddingTop: 12,
     gap: 10,
-    minHeight: 48,
   },
-  previewIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.softYellow,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  previewCopy: {
-    flex: 1,
-    minWidth: 0,
+  addressRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    minHeight: 40,
+    alignItems: 'flex-start',
+    gap: 10,
   },
-  previewTextBlock: {
+  addressCopy: {
     flex: 1,
     minWidth: 0,
     gap: 2,
   },
-  previewSpinner: {
-    marginLeft: 4,
-  },
-  previewTitle: {
+  placeTitle: {
     fontFamily: fonts.bold,
     fontSize: 16,
     lineHeight: 20,
     color: colors.text,
   },
-  previewBody: {
+  placeSub: {
     fontFamily: fonts.regular,
     fontSize: 13,
     lineHeight: 18,
     color: colors.textSecondary,
   },
-  change: {
-    fontFamily: fonts.bold,
-    fontSize: 14,
-    color: colors.primaryInk,
+  changeBtn: {
+    minHeight: 32,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  errorRow: {
+  changeLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    lineHeight: 16,
+    color: picker.brandInk,
+  },
+  notice: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    borderRadius: 10,
+    backgroundColor: picker.dangerBg,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
   },
-  errorText: {
+  noticeText: {
     flex: 1,
     fontFamily: fonts.medium,
     fontSize: 12,
     lineHeight: 16,
     color: colors.danger,
   },
-  retry: {
+  noticeAction: {
     fontFamily: fonts.bold,
     fontSize: 13,
-    color: colors.primaryInk,
+    color: picker.brandInk,
+  },
+  cta: {
+    minHeight: 50,
+    borderRadius: 12,
+    backgroundColor: colors.primary,
+    borderWidth: 1,
+    borderColor: colors.primaryDark,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ctaDisabled: {
+    opacity: 0.45,
+  },
+  ctaLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 16,
+    color: colors.ink,
   },
   pressed: {
-    opacity: 0.8,
-  },
-  fabBusy: {
-    opacity: 0.7,
+    opacity: 0.82,
   },
 });

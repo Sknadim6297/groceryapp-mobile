@@ -40,6 +40,8 @@ const defaultStatusCopy: Record<string, string> = {
   'services-off': 'Location services are turned off. Turn them on, or enter an address.',
   timeout: 'Finding your location took too long. Try again, or enter an address.',
   unavailable: 'Could not read your current location. Enter the address manually.',
+  approximate:
+    'Your phone only gave an approximate location (Precise location is off or the fix is cached). Search your area or open the map to place the pin on your door.',
 };
 
 /**
@@ -62,29 +64,27 @@ export function ChoosePlaceSheet({
   const [detecting, setDetecting] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [matches, setMatches] = useState<LocationSearchResult[]>([]);
-  const [searching, setSearching] = useState(false);
+  // Latest finished search and the query it answered. `matches`/`searching` are derived so the
+  // effect below never calls setState synchronously.
+  const [searchResults, setSearchResults] = useState<{
+    query: string;
+    items: LocationSearchResult[];
+  }>({ query: '', items: [] });
   const copy = { ...defaultStatusCopy, ...statusCopy };
   const trimmed = query.trim();
+  const activeQuery = visible && trimmed.length >= 2 ? trimmed : '';
+  const matches = activeQuery ? searchResults.items : [];
+  const searching = activeQuery !== '' && searchResults.query !== activeQuery;
 
   useEffect(() => {
-    if (!visible) {
-      setMatches([]);
-      setSearching(false);
-      return;
-    }
-    if (trimmed.length < 2) {
-      setMatches([]);
-      setSearching(false);
+    if (!activeQuery) {
       return;
     }
     let cancelled = false;
-    setSearching(true);
     const timer = setTimeout(() => {
-      void searchDeliveryLocations(trimmed).then((results) => {
+      void searchDeliveryLocations(activeQuery).then((items) => {
         if (!cancelled) {
-          setMatches(results);
-          setSearching(false);
+          setSearchResults({ query: activeQuery, items });
         }
       });
     }, 320);
@@ -92,7 +92,7 @@ export function ChoosePlaceSheet({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [trimmed, visible]);
+  }, [activeQuery]);
 
   async function detectCurrentLocation() {
     if (detecting) {
@@ -102,8 +102,9 @@ export function ChoosePlaceSheet({
     setStatus(null);
     const result = await readCurrentLocation();
     setDetecting(false);
-    if (result.status !== 'ready' && result.status !== 'approximate-permission') {
-      setStatus(result.status);
+    if (result.status !== 'ready') {
+      // An approximate fix is never picked as the delivery address without a map adjustment.
+      setStatus(result.status === 'approximate-permission' ? 'approximate' : result.status);
       return;
     }
     setQuery('');
@@ -223,7 +224,7 @@ export function ChoosePlaceSheet({
               {searching ? (
                 <View style={styles.searchBusy}>
                   <ActivityIndicator color={colors.primaryInk} />
-                  <Text style={styles.note}>Searching Google Places…</Text>
+                  <Text style={styles.note}>Searching locations…</Text>
                 </View>
               ) : null}
               {!searching && trimmed.length >= 2 && matches.length === 0 ? (

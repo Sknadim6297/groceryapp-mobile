@@ -23,7 +23,6 @@ export function resolvePresentationHomeBanners(): HomePromoBanner[] {
     href: hrefForBanner(banner.targetType, banner.targetId),
     tone: (banner.tone ?? 'warm') as HomePromoBannerTone,
     accessibilityLabel: `${banner.title}. ${banner.subtitle}`,
-    showProduceImage: banner.imageAsset.includes('banner-produce') || banner.imageAsset.includes('fresh'),
     presentationImage: banner.image,
   }));
 }

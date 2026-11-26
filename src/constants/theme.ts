@@ -1,22 +1,24 @@
 /**
- * Below are the colors that are used in the app. The colors are defined in the light and dark mode.
- * There are many other ways to style your app. For example, [Nativewind](https://www.nativewind.dev/), [Tamagui](https://tamagui.dev/), [unistyles](https://unistyl.es/), etc.
+ * MayapurBazaar Design System Tokens
+ *
+ * Preserves the established MayapurBazaar warm yellow + charcoal + ivory brand identity,
+ * refined with softer, muted low-saturation yellow accents for an editorial e-commerce feel.
  */
 
 import { Platform } from 'react-native';
 
 export const Colors = {
   light: {
-    text: '#000000',
-    background: '#ffffff',
-    backgroundElement: '#F0F0F3',
-    backgroundSelected: '#E0E1E6',
-    textSecondary: '#60646C',
+    text: '#111827',
+    background: '#FFFFFF',
+    backgroundElement: '#F8FAFC',
+    backgroundSelected: '#FFF3C9',
+    textSecondary: '#64748B',
   },
   dark: {
-    text: '#ffffff',
-    background: '#000000',
-    backgroundElement: '#212225',
+    text: '#FFFFFF',
+    background: '#111827',
+    backgroundElement: '#1F2937',
     backgroundSelected: '#2E3135',
     textSecondary: '#B0B4BA',
   },
@@ -25,16 +27,15 @@ export const Colors = {
 export type ThemeColor = keyof typeof Colors.light & keyof typeof Colors.dark;
 
 /**
- * Each DM Sans file is registered under its own family name.
- * Set `fontFamily` to the matching face. `fontWeight` does not select another file.
+ * Each DM Sans weight is registered under its own family name via @expo-google-fonts/dm-sans.
+ * Set `fontFamily` directly to the matching face (`fontWeight` does not switch faces on Android).
  */
 export const fonts = {
   regular: 'DMSans_400Regular',
   medium: 'DMSans_500Medium',
   semibold: 'DMSans_600SemiBold',
   bold: 'DMSans_700Bold',
-  interRegular: 'Inter_400Regular',
-  interBold: 'Inter_700Bold',
+  extrabold: 'DMSans_800ExtraBold',
 } as const;
 
 export const Fonts = Platform.select({
@@ -72,41 +73,59 @@ export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
 export const MaxContentWidth = 800;
 
 /**
- * Grocery UI tokens.
- * `primaryInk` is the brand yellow darkened so small text and icons stay
- * readable on white. `#EAB308` is for fills, not for 11px labels.
+ * MayapurBazaar Color Tokens
+ *
+ * Refined warm muted yellows (`#F5D978`, `#F8E6A3`, `#FFF3C9`, `#FFF9E8`) paired with
+ * deep charcoal (`#111827`), high-contrast warm amber ink (`#78530A`), and crisp surfaces.
  */
 export const colors = {
-  primary: '#FACC15',
-  primaryDark: '#EAB308',
-  primaryInk: '#854D0E',
+  // Primary brand yellows (muted, warm, low-saturation)
+  primary: '#F5D978',
+  primaryDark: '#D4A72C',
+  primaryInk: '#78530A',
+  brightYellow: '#F8E6A3',
+  softYellow: '#FFF3C9',
+  cream: '#FFF9E8',
+  warmBackground: '#FFF9E8',
+  welcomeSoft: '#FFF3C9',
+  iconBadge: '#F8E6A3',
+  drawer: '#F5D978',
+
+  // Semantic accent aliases
+  accent: '#F5D978',
+  accentMuted: '#F8E6A3',
+  accentSoft: '#FFF3C9',
+
+  // Neutrals & surfaces
   ink: '#111827',
-  softYellow: '#FEF9C3',
   background: '#FFFFFF',
+  surface: '#FFFFFF',
+  surfaceWarm: '#FFF9E8',
+  surfaceHighlight: '#FFF3C9',
+  surfaceMuted: '#FAF9F5',
   softBackground: '#F8FAFC',
-  /** Warm app canvas — screens that sit outside pure white sheets. */
-  warmBackground: '#FFF9EC',
+  white: '#FFFFFF',
   text: '#111827',
   textSecondary: '#64748B',
+  welcomeMuted: '#64748B',
   textOnPrimary: '#111827',
   textOnPrimaryMuted: 'rgba(17, 24, 39, 0.72)',
+  iconSurface: '#111827',
+
+  // Borders
   border: '#E5E7EB',
-  borderSubtle: '#F1F5F9',
+  borderWarm: '#EFE4C3',
+  borderSubtle: '#F1EFEA',
+
+  // Semantic statuses (kept strictly for semantic states)
   success: '#16A34A',
+  successSoft: '#ECFDF3',
   warning: '#D97706',
   danger: '#DC2626',
-  iconSurface: '#111827',
-  white: '#FFFFFF',
-  brightYellow: '#FFD633',
-  cream: '#FFF9EC',
-  welcomeSoft: '#FEF3C7',
-  welcomeMuted: '#64748B',
-  iconBadge: '#FDE68A',
-  /** Side drawer brand surface (Mayapur yellow, not the green reference). */
-  drawer: '#FACC15',
+  dangerSoft: '#FEF2F2',
 } as const;
 
-export const headerGradient = ['#FDE047', '#FACC15', '#EAB308'] as const;
+export const headerGradient = ['#F8E6A3', '#F5D978', '#F8E6A3'] as const;
 
 export const fontFamily = fonts.regular;
 
@@ -115,7 +134,7 @@ export const homeLayout = {
   gutter: 16,
 } as const;
 
-/** Shared layout scale. Prefer these over one-off padding in new screens. */
+/** Shared layout spacing scale. */
 export const space = {
   xs: 4,
   sm: 8,
@@ -125,31 +144,102 @@ export const space = {
   xxl: 32,
 } as const;
 
+/** Refined corner radius scale (clean curves without over-rounding). */
 export const radii = {
   xs: 8,
   sm: 12,
   md: 16,
-  lg: 20,
+  lg: 18,
   sheet: 24,
   pill: 28,
 } as const;
 
 export const control = {
-  button: 52,
-  input: 48,
+  button: 50,
+  input: 46,
   icon: 44,
   chip: 36,
   touch: 44,
 } as const;
 
+/** Standardized icon dimensions across navigation, inputs, cards, and indicators. */
+export const iconSizes = {
+  nav: 22,
+  sidebar: 20,
+  input: 18,
+  action: 20,
+  indicator: 16,
+} as const;
+
 export const typeScale = {
   display: { size: 28, line: 34 },
-  title: { size: 22, line: 28 },
+  title: { size: 24, line: 30 },
   heading: { size: 18, line: 24 },
-  body: { size: 15, line: 22 },
+  productTitle: { size: 15, line: 20 },
+  body: { size: 14, line: 20 },
   label: { size: 14, line: 20 },
+  supporting: { size: 13, line: 18 },
   caption: { size: 12, line: 16 },
   micro: { size: 11, line: 14 },
+} as const;
+
+export const typography = {
+  screenTitle: {
+    fontFamily: fonts.bold,
+    fontSize: 24,
+    lineHeight: 30,
+    letterSpacing: -0.3,
+    color: colors.text,
+  },
+  sectionHeading: {
+    fontFamily: fonts.semibold,
+    fontSize: 18,
+    lineHeight: 24,
+    letterSpacing: -0.2,
+    color: colors.text,
+  },
+  productTitle: {
+    fontFamily: fonts.semibold,
+    fontSize: 15,
+    lineHeight: 20,
+    color: colors.text,
+  },
+  productTitleCompact: {
+    fontFamily: fonts.semibold,
+    fontSize: 14,
+    lineHeight: 18,
+    color: colors.text,
+  },
+  body: {
+    fontFamily: fonts.regular,
+    fontSize: 14,
+    lineHeight: 20,
+    color: colors.text,
+  },
+  supporting: {
+    fontFamily: fonts.regular,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.textSecondary,
+  },
+  caption: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.textSecondary,
+  },
+  button: {
+    fontFamily: fonts.semibold,
+    fontSize: 15,
+    lineHeight: 20,
+    color: colors.text,
+  },
+  micro: {
+    fontFamily: fonts.medium,
+    fontSize: 11,
+    lineHeight: 14,
+    color: colors.textSecondary,
+  },
 } as const;
 
 export const motion = {
@@ -162,22 +252,22 @@ export const motion = {
 export const shadow = {
   card: {
     shadowColor: '#111827',
-    shadowOpacity: 0.06,
-    shadowRadius: 10,
+    shadowOpacity: 0.05,
+    shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
     elevation: 2,
   },
   soft: {
     shadowColor: '#111827',
-    shadowOpacity: 0.04,
+    shadowOpacity: 0.035,
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 2 },
     elevation: 1,
   },
   fab: {
     shadowColor: '#111827',
-    shadowOpacity: 0.1,
-    shadowRadius: 12,
+    shadowOpacity: 0.08,
+    shadowRadius: 14,
     shadowOffset: { width: 0, height: 6 },
     elevation: 4,
   },

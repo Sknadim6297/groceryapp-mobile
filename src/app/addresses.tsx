@@ -5,6 +5,7 @@ import {
   FlatList,
   Modal,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
@@ -21,7 +22,7 @@ import { useSavedAddresses } from '@/context/SavedAddressesContext';
 import { resolveAddressBookAddReturnTo, resolveLocationExitHref } from '@/navigation/locationFlow';
 import { locationRoutes } from '@/navigation/locationRoutes';
 import { profileRoutes } from '@/navigation/profileRoutes';
-import { canUseDevelopmentHome } from '@/services/devOtp';
+import { canUseDevelopmentHome, isDevOtpEnabled } from '@/services/devOtp';
 import type { AddressLabel, SavedAddress } from '@/types/savedAddress';
 import { formatIndiaMobileDisplay, isValidIndiaMobile } from '@/utils/phoneValidation';
 import { formatSavedAddressLines } from '@/utils/savedAddressMapping';
@@ -56,10 +57,15 @@ export default function AddressesScreen() {
   const {
     hydrated,
     addresses,
+    refreshing,
+    remoteError,
+    syncNotice,
+    refreshAddresses,
     deleteAddress,
     setDefaultAddress,
     selectAddressForDelivery,
   } = useSavedAddresses();
+  const canRefreshRemote = Boolean(session?.mobile && !isDevOtpEnabled());
   const { beginAddressBookPick, returnTo } = useDeliveryLocation();
   const [pendingDelete, setPendingDelete] = useState<SavedAddress | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -76,6 +82,11 @@ export default function AddressesScreen() {
       returnTo: resolveAddressBookAddReturnTo({ selectMode, existingReturnTo: returnTo }),
     });
     router.push(locationRoutes.search);
+  }
+
+  // Delivery picking uses the unified Select Delivery Location screen only.
+  if (selectMode) {
+    return <Redirect href={locationRoutes.search} />;
   }
 
   if (!authHydrated || !hydrated) {
@@ -132,15 +143,23 @@ export default function AddressesScreen() {
 
   return (
     <View style={styles.screen} testID="location-addresses-screen">
-      <AppScreenHeader
-        title={selectMode ? 'Select Address' : 'Location'}
-        fallbackHref={profileRoutes.profile}
-      />
+      <AppScreenHeader title="Saved Addresses" fallbackHref={profileRoutes.profile} />
 
-      {notice ? (
-        <Text accessibilityRole="text" style={styles.notice}>
-          {notice}
-        </Text>
+      {notice || syncNotice || remoteError ? (
+        <View style={styles.bannerWrap}>
+          <Text accessibilityRole="text" style={styles.notice}>
+            {notice || syncNotice || remoteError}
+          </Text>
+          {remoteError && canRefreshRemote ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading saved addresses"
+              onPress={() => void refreshAddresses()}
+              hitSlop={8}>
+              <Text style={styles.retryLink}>Retry</Text>
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
 
       {addresses.length === 0 ? (
@@ -169,6 +188,15 @@ export default function AddressesScreen() {
         <FlatList
           data={addresses}
           keyExtractor={(item) => item.id}
+          refreshControl={
+            canRefreshRemote ? (
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => void refreshAddresses()}
+                tintColor={colors.primaryInk}
+              />
+            ) : undefined
+          }
           contentContainerStyle={[
             styles.list,
             { paddingBottom: Math.max(insets.bottom, 24) + 88 },
@@ -355,17 +383,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  notice: {
+  bannerWrap: {
     marginTop: space.sm,
     marginHorizontal: homeLayout.gutter,
-    fontFamily: fonts.medium,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.primaryInk,
     backgroundColor: colors.softYellow,
     borderRadius: radii.sm,
     paddingHorizontal: 12,
     paddingVertical: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  notice: {
+    flex: 1,
+    fontFamily: fonts.medium,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.primaryInk,
+  },
+  retryLink: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    color: colors.primaryInk,
   },
   list: {
     paddingTop: 4,

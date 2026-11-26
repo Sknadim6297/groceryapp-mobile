@@ -22,6 +22,8 @@ type DeliveryMapProps = {
   onRegionChangeComplete: (region: MapRegion, isGesture: boolean | undefined) => void;
   /** Only enable after foreground location permission is granted. */
   showsUserLocation?: boolean;
+  /** Fires once when the customer starts dragging the map (lifts the center pin). */
+  onDragStart?: () => void;
 };
 
 type GoogleMapsNamespace = {
@@ -50,7 +52,6 @@ type GoogleMapInstance = {
 };
 
 declare global {
-  // eslint-disable-next-line no-var -- Google Maps bootstrap attaches to window
   var google: { maps?: GoogleMapsNamespace } | undefined;
 }
 
@@ -125,10 +126,11 @@ function MapFallback({ message }: { message: string }) {
  * Native Google Maps stays in DeliveryMap.native — camera/region helpers stay in mapRegion.ts.
  */
 export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(function DeliveryMap(
-  { initialRegion, onRegionChangeComplete, showsUserLocation: _showsUserLocation = false },
+  { initialRegion, onRegionChangeComplete, showsUserLocation: _showsUserLocation = false, onDragStart },
   ref,
 ) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  // Callback ref stored in state: the element is only read inside the effect, never during render.
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const mapRef = useRef<GoogleMapInstance | null>(null);
   const initialRegionRef = useRef(initialRegion);
   const onRegionChangeCompleteRef = useRef(onRegionChangeComplete);
@@ -136,9 +138,12 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
   const [failed, setFailed] = useState(false);
   const [missingKey] = useState(() => !googleMapsApiKey());
 
+  const onDragStartRef = useRef(onDragStart);
+
   useEffect(() => {
     onRegionChangeCompleteRef.current = onRegionChangeComplete;
-  }, [onRegionChangeComplete]);
+    onDragStartRef.current = onDragStart;
+  }, [onRegionChangeComplete, onDragStart]);
 
   useImperativeHandle(ref, () => ({
     animateToRegion(region, duration) {
@@ -153,7 +158,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
   }));
 
   useEffect(() => {
-    if (typeof document === 'undefined' || missingKey) {
+    if (typeof document === 'undefined' || missingKey || !container) {
       return;
     }
 
@@ -165,11 +170,11 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
     void (async () => {
       try {
         const maps = await loadGoogleMapsScript(googleMapsApiKey());
-        if (cancelled || !containerRef.current) {
+        if (cancelled) {
           return;
         }
         const start = initialRegionRef.current;
-        map = new maps.Map(containerRef.current, {
+        map = new maps.Map(container, {
           center: { lat: start.latitude, lng: start.longitude },
           zoom: zoomFromLatitudeDelta(start.latitudeDelta),
           disableDefaultUI: true,
@@ -183,6 +188,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
         let userGesture = false;
         dragListener = maps.event.addListener(map, 'dragstart', () => {
           userGesture = true;
+          onDragStartRef.current?.();
         });
         idleListener = maps.event.addListener(map, 'idle', () => {
           const center = map?.getCenter();
@@ -217,7 +223,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
       idleListener?.remove();
       mapRef.current = null;
     };
-  }, [missingKey]);
+  }, [missingKey, container]);
 
   if (missingKey) {
     return (
@@ -232,7 +238,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
   }
 
   return createElement('div', {
-    ref: containerRef,
+    ref: setContainer,
     style: {
       position: 'absolute',
       inset: 0,

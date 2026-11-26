@@ -1,9 +1,10 @@
-import { ScrollView, useWindowDimensions, View, StyleSheet } from 'react-native';
+import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 
 import { ProductCard } from '@/components/home/ProductCard';
 import { productCardWidth, productColumns, shelfCardWidth } from '@/components/home/productLayout';
 import { SectionHeader } from '@/components/home/SectionHeader';
 import type { SoftIconName } from '@/components/ui/SoftIcon';
+import { homeLayout } from '@/constants/theme';
 import type { DemoProduct } from '@/types/catalog';
 
 type ProductSectionProps = {
@@ -16,8 +17,8 @@ type ProductSectionProps = {
   onViewAll?: () => void;
 };
 
-const SECTION_PAD = 24;
-const GRID_GAP = 8;
+const SECTION_PAD = homeLayout.gutter * 2;
+const GRID_GAP = 10;
 
 export function ProductSection({
   title,
@@ -31,12 +32,20 @@ export function ProductSection({
   const { width } = useWindowDimensions();
   const shelf = columns === 4;
   const resolved = productColumns(width, 2, SECTION_PAD, GRID_GAP);
-  const cardWidth = shelf ? shelfCardWidth(width) : productCardWidth(width, resolved, SECTION_PAD, GRID_GAP);
-  const compact = cardWidth < 140;
+  const cardWidth = shelf
+    ? shelfCardWidth(width)
+    : productCardWidth(width, resolved, SECTION_PAD, GRID_GAP);
+  const compact = cardWidth < 148;
 
   return (
     <View style={styles.section}>
-      <SectionHeader title={title} subtitle={subtitle} showHeart={showHeart} icon={icon} onViewAll={onViewAll} />
+      <SectionHeader
+        title={title}
+        subtitle={subtitle}
+        showHeart={showHeart}
+        icon={icon}
+        onViewAll={onViewAll}
+      />
       {shelf ? (
         <ScrollView
           horizontal
@@ -65,9 +74,9 @@ export function ProductSection({
 
 const styles = StyleSheet.create({
   section: {
-    paddingHorizontal: 12,
-    paddingTop: 12,
-    gap: 8,
+    paddingHorizontal: homeLayout.gutter,
+    paddingTop: 18,
+    gap: 10,
     overflow: 'hidden',
   },
   grid: {
@@ -80,7 +89,7 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   shelf: {
-    gap: 10,
+    gap: GRID_GAP,
     paddingRight: 4,
   },
   shelfCard: {

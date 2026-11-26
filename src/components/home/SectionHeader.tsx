@@ -3,33 +3,48 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AppIcon } from '@/components/ui/AppIcon';
 import { SoftIcon, type SoftIconName } from '@/components/ui/SoftIcon';
-import { colors, fonts } from '@/constants/theme';
+import { colors, fonts, iconSizes } from '@/constants/theme';
 
 type SectionHeaderProps = {
   title: string;
   subtitle?: string;
   showHeart?: boolean;
   icon?: SoftIconName;
-  /** When set, View all uses this instead of /shop. */
+  /** Custom label for trailing link (defaults to "View all"). */
+  actionLabel?: string;
+  /** When set, action uses this instead of /shop. */
   onViewAll?: () => void;
 };
 
-export function SectionHeader({ title, subtitle, showHeart, icon, onViewAll }: SectionHeaderProps) {
+export function SectionHeader({
+  title,
+  subtitle,
+  showHeart,
+  icon,
+  actionLabel = 'View all',
+  onViewAll,
+}: SectionHeaderProps) {
   return (
     <View style={styles.row}>
       <View style={styles.copy}>
         <View style={styles.titleRow}>
-          {icon ? <SoftIcon name={icon} size={24} /> : null}
-          <Text accessibilityRole="header" style={styles.title}>
+          {icon ? <SoftIcon name={icon} size={iconSizes.action} color={colors.primaryInk} /> : null}
+          <Text accessibilityRole="header" maxFontSizeMultiplier={1.25} style={styles.title}>
             {title}
           </Text>
-          {showHeart ? <AppIcon name="heart" color={colors.textSecondary} size={16} /> : null}
+          {showHeart ? (
+            <AppIcon name="heart" color={colors.primaryInk} size={iconSizes.indicator} />
+          ) : null}
         </View>
-        {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
+        {subtitle ? (
+          <Text maxFontSizeMultiplier={1.25} style={styles.subtitle}>
+            {subtitle}
+          </Text>
+        ) : null}
       </View>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`View all ${title}`}
+        accessibilityLabel={`${actionLabel} ${title}`}
         hitSlop={8}
         onPress={() => {
           if (onViewAll) {
@@ -39,8 +54,10 @@ export function SectionHeader({ title, subtitle, showHeart, icon, onViewAll }: S
           router.push('/shop');
         }}
         style={({ pressed }) => [styles.action, pressed && styles.pressed]}>
-        <Text style={styles.actionLabel}>View all</Text>
-        <AppIcon name="chevron" color={colors.textSecondary} size={20} />
+        <Text maxFontSizeMultiplier={1.2} style={styles.actionLabel}>
+          {actionLabel}
+        </Text>
+        <AppIcon name="chevron" color={colors.primaryInk} size={iconSizes.indicator} />
       </Pressable>
     </View>
   );
@@ -49,7 +66,7 @@ export function SectionHeader({ title, subtitle, showHeart, icon, onViewAll }: S
 const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
   },
@@ -63,9 +80,10 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   title: {
-    fontFamily: fonts.bold,
+    fontFamily: fonts.semibold,
     fontSize: 18,
-    lineHeight: 22,
+    lineHeight: 24,
+    letterSpacing: -0.2,
     color: colors.text,
   },
   subtitle: {
@@ -78,14 +96,16 @@ const styles = StyleSheet.create({
   action: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 44,
+    gap: 2,
+    minHeight: 36,
+    paddingLeft: 8,
     flexShrink: 0,
   },
   actionLabel: {
-    fontFamily: fonts.medium,
+    fontFamily: fonts.semibold,
     fontSize: 13,
     lineHeight: 18,
-    color: colors.textSecondary,
+    color: colors.primaryInk,
   },
   pressed: {
     opacity: 0.7,

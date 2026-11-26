@@ -54,3 +54,11 @@ export const PAYMENT_API = {
   create: '/api/values/PaymentGatway',
   verify: '/api/values/VerifyPayment',
 } as const;
+
+/**
+ * Order summary and details endpoints published on the live ASP.NET Help page.
+ */
+export const ORDERS_API = {
+  summary: '/api/values/CustomerOrderSummary',
+  details: '/api/values/GetOrderDetails',
+} as const;

@@ -33,21 +33,6 @@
           "super",
           "kiwi",
           "simplypayupi",
-          "whatsapp",
-          "amazonpay",
-          "upi",
-          "credpay",
-          "bhim",
-          "paytmmp",
-          "phonepe",
-          "tez",
-          "navipay",
-          "mobikwik",
-          "myairtel",
-          "popclubapp",
-          "super",
-          "kiwi",
-          "simplypayupi",
           "whatsapp"
         ],
         "ITSAppUsesNonExemptEncryption": false
@@ -55,6 +40,7 @@
     },
     "android": {
       "package": "com.groceryapp.mayapurbazaar",
+      "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#FFD633",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -66,7 +52,8 @@
       "blockedPermissions": [
         "android.permission.READ_SMS",
         "android.permission.RECEIVE_SMS",
-        "android.permission.READ_PHONE_STATE"
+        "android.permission.READ_PHONE_STATE",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "web": {

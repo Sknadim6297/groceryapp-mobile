@@ -1,11 +1,10 @@
-import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppIcon, type AppIconName } from '@/components/ui/AppIcon';
-import { PlaceholderScreen } from '@/components/ui/PlaceholderScreen';
+import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
@@ -18,21 +17,15 @@ function firstParam(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
-type InfoRowProps = {
-  icon: AppIconName;
-  label: string;
-  value: string;
-};
-
-function InfoRow({ icon, label, value }: InfoRowProps) {
+function DetailRow({ icon, label, value }: { icon: AppIconName; label: string; value: string }) {
   return (
-    <View style={styles.infoRow}>
-      <View style={styles.infoIcon}>
-        <AppIcon name={icon} color={colors.text} size={18} />
+    <View style={styles.detailRow}>
+      <View style={styles.detailIcon}>
+        <AppIcon name={icon} color={colors.primaryInk} size={18} />
       </View>
-      <View style={styles.infoCopy}>
-        <Text style={styles.infoLabel}>{label}</Text>
-        <Text style={styles.infoValue} numberOfLines={2}>
+      <View style={styles.detailCopy}>
+        <Text style={styles.detailLabel}>{label}</Text>
+        <Text style={styles.detailValue} numberOfLines={2}>
           {value}
         </Text>
       </View>
@@ -51,14 +44,8 @@ export function OrderConfirmedScreen() {
   const { profile } = useCustomerProfile();
   const { session } = useAuthSession();
 
-  const order = orderId ? findOrder(orderId) : null;
-  const customerName =
-    profile?.name?.trim() || session?.name?.trim() || 'there';
-
-  if (!UI_PREVIEW_MODE) {
-    return <PlaceholderScreen title="Order" message="Order confirmation is not connected yet." withHeader />;
-  }
-
+  const order = UI_PREVIEW_MODE && orderId ? findOrder(orderId) : null;
+  const customerName = profile?.name?.trim() || session?.name?.trim() || 'there';
   const itemCount = order ? orderItemCount(order) : 0;
   const canTrack = Boolean(order?.id);
 
@@ -68,7 +55,7 @@ export function OrderConfirmedScreen() {
         router.dismissAll();
       }
     } catch {
-      // Fall through to replace — never leave the user on a broken stack.
+      // Fall through to replace.
     }
     router.replace('/home');
   }
@@ -88,72 +75,74 @@ export function OrderConfirmedScreen() {
   }
 
   return (
-    <View style={styles.screen}>
-      <LinearGradient
-        colors={['#FEF3C7', '#FFF9EC', colors.warmBackground]}
-        locations={[0, 0.35, 1]}
-        style={StyleSheet.absoluteFill}
-      />
-
+    <View style={styles.screen} testID="order-confirmed-screen">
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[
           styles.content,
           {
             width: contentWidth,
-            paddingTop: Math.max(insets.top, 16) + 12,
+            paddingTop: Math.max(insets.top, 20) + 8,
             paddingBottom: 24,
           },
         ]}
         showsVerticalScrollIndicator={false}
         bounces={false}>
-        <DemoBanner message="Demo confirmation — this order was not sent to a store." />
+        {UI_PREVIEW_MODE ? (
+          <DemoBanner message="Demo confirmation — this order was not sent to a store." />
+        ) : null}
 
         <View style={styles.hero}>
-          <View style={styles.heroGlow} />
           <View style={styles.badgeOuter}>
             <View style={styles.badgeInner}>
-              <AppIcon name="box" color={colors.primaryInk} size={36} />
+              <AppIcon name="box" color={colors.primaryInk} size={34} />
             </View>
             <View style={styles.checkBadge}>
-              <AppIcon name="check" color={colors.white} size={16} />
+              <AppIcon name="check" color={colors.white} size={14} />
             </View>
           </View>
-
-          <Text style={styles.title}>Congratulations!</Text>
+          <Text style={styles.kicker}>Mayapur Bazaar</Text>
+          <Text style={styles.title}>{order ? 'Order placed' : 'Order confirmation'}</Text>
+          {order ? <Text style={styles.amountHero}>{formatRupee(order.total)}</Text> : null}
           <Text style={styles.subtitle}>
             {order
-              ? `Hi ${customerName} — thanks for your order. We hope you enjoyed shopping with Mayapur Bazaar.`
-              : `Hi ${customerName} — we could not find that demo order. Place an order from checkout to see confirmation details.`}
+              ? `Thanks ${customerName}. We’ll keep you updated as your groceries move out.`
+              : UI_PREVIEW_MODE
+                ? `Hi ${customerName} — place an order from checkout to see confirmation details.`
+                : `Hi ${customerName} — verified live orders appear in My Orders after payment verification.`}
           </Text>
         </View>
 
         <View style={styles.card}>
           {order ? (
             <>
-              <InfoRow icon="tag" label="Order ID" value={`#${order.id}`} />
+              <View style={styles.sectionHead}>
+                <View style={styles.sectionIcon}>
+                  <AppIcon name="tag" color={colors.primaryInk} size={18} />
+                </View>
+                <View style={styles.sectionCopy}>
+                  <Text style={styles.cardTitle}>Order summary</Text>
+                  <Text style={styles.cardSub}>Confirmation details for this order</Text>
+                </View>
+              </View>
+
+              <DetailRow icon="tag" label="Order ID" value={`#${order.id}`} />
               <View style={styles.divider} />
-              <InfoRow
+              <DetailRow
                 icon="box"
-                label="Order items"
+                label="Items"
                 value={`${itemCount} ${itemCount === 1 ? 'item' : 'items'} · ${formatRupee(order.total)}`}
-              />
-              <View style={styles.divider} />
-              <InfoRow
-                icon="phone"
-                label="Confirmation will be sent to your App, SMS"
-                value="Check your App or Phone SMS"
               />
               {order.paymentLabel ? (
                 <>
                   <View style={styles.divider} />
-                  <InfoRow icon="card" label="Payment" value={order.paymentLabel} />
+                  <DetailRow icon="card" label="Payment" value={order.paymentLabel} />
                 </>
               ) : null}
               {order.addressLine ? (
                 <>
                   <View style={styles.divider} />
-                  <InfoRow icon="stores" label="Delivering to" value={order.addressLine} />
+                  <DetailRow icon="stores" label="Delivering to" value={order.addressLine} />
                 </>
               ) : null}
 
@@ -168,17 +157,21 @@ export function OrderConfirmedScreen() {
             </>
           ) : (
             <View style={styles.emptyBlock}>
-              <Text style={styles.emptyTitle}>No order to show</Text>
+              <Text style={styles.emptyTitle}>No confirmation loaded</Text>
               <Text style={styles.emptyBody}>
-                {orderId
-                  ? `Demo order ${orderId} is not in this session. It may have been cleared after restart.`
-                  : 'Open this screen after placing a demo order from Payment.'}
+                {!UI_PREVIEW_MODE
+                  ? 'Check My Orders for verified server orders.'
+                  : orderId
+                    ? `Demo order ${orderId} is not in this session.`
+                    : 'Open this screen after placing a demo order from Payment.'}
               </Text>
               <Pressable
                 accessibilityRole="button"
-                onPress={() => router.replace('/shop')}
+                onPress={() => router.replace(UI_PREVIEW_MODE ? '/shop' : '/orders')}
                 style={({ pressed }) => [styles.emptyAction, pressed && styles.pressed]}>
-                <Text style={styles.emptyActionLabel}>Continue shopping</Text>
+                <Text style={styles.emptyActionLabel}>
+                  {UI_PREVIEW_MODE ? 'Continue shopping' : 'View My Orders'}
+                </Text>
               </Pressable>
             </View>
           )}
@@ -191,16 +184,15 @@ export function OrderConfirmedScreen() {
           accessibilityLabel="Back to Home"
           onPress={goHome}
           style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}>
-          <Text style={styles.secondaryLabel}>Back to Home</Text>
+          <Text style={styles.secondaryLabel}>Home</Text>
         </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Track Order"
-          disabled={!canTrack}
-          onPress={trackOrder}
-          style={({ pressed }) => [styles.primaryBtn, !canTrack && styles.disabled, pressed && canTrack && styles.pressed]}>
-          <Text style={styles.primaryLabel}>Track Order</Text>
-        </Pressable>
+        <View style={styles.primaryWrap}>
+          <PrimaryButton
+            label={canTrack ? 'Track order' : 'My orders'}
+            showArrow
+            onPress={canTrack ? trackOrder : () => router.replace('/orders')}
+          />
+        </View>
       </View>
     </View>
   );
@@ -217,35 +209,26 @@ const styles = StyleSheet.create({
   content: {
     alignSelf: 'center',
     paddingHorizontal: homeLayout.gutter,
-    gap: 16,
+    gap: 14,
   },
   hero: {
     alignItems: 'center',
-    paddingTop: 8,
-    paddingBottom: 4,
-    gap: 10,
-  },
-  heroGlow: {
-    position: 'absolute',
-    top: 8,
-    width: 180,
-    height: 180,
-    borderRadius: 90,
-    backgroundColor: 'rgba(250, 204, 21, 0.18)',
+    gap: 8,
+    paddingVertical: 12,
   },
   badgeOuter: {
-    width: 112,
-    height: 112,
-    borderRadius: 56,
+    width: 104,
+    height: 104,
+    borderRadius: 52,
     backgroundColor: colors.softYellow,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 4,
   },
   badgeInner: {
-    width: 84,
-    height: 84,
-    borderRadius: 42,
+    width: 76,
+    height: 76,
+    borderRadius: 38,
     backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
@@ -253,28 +236,42 @@ const styles = StyleSheet.create({
   },
   checkBadge: {
     position: 'absolute',
-    right: 6,
-    bottom: 8,
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    right: 4,
+    bottom: 6,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     backgroundColor: colors.success,
     borderWidth: 2,
     borderColor: colors.white,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  kicker: {
+    fontFamily: fonts.semibold,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.primaryInk,
+    textAlign: 'center',
+  },
   title: {
+    fontFamily: fonts.bold,
+    fontSize: 26,
+    lineHeight: 32,
+    color: colors.text,
+    textAlign: 'center',
+  },
+  amountHero: {
     fontFamily: fonts.bold,
     fontSize: 28,
     lineHeight: 34,
-    color: colors.text,
+    color: colors.primaryInk,
     textAlign: 'center',
   },
   subtitle: {
     fontFamily: fonts.regular,
     fontSize: 14,
-    lineHeight: 21,
+    lineHeight: 20,
     color: colors.textSecondary,
     textAlign: 'center',
     paddingHorizontal: 8,
@@ -282,41 +279,68 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: colors.white,
-    borderRadius: radii.lg,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
+    borderRadius: radii.md,
+    padding: 14,
+    gap: 10,
     ...shadow.soft,
   },
-  infoRow: {
+  sectionHead: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    minHeight: 64,
-    paddingVertical: 10,
+    gap: 10,
   },
-  infoIcon: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    borderWidth: 1.5,
-    borderColor: colors.border,
+  sectionIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.iconBadge,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.softBackground,
   },
-  infoCopy: {
+  sectionCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 1,
   },
-  infoLabel: {
+  cardTitle: {
+    fontFamily: fonts.bold,
+    fontSize: 15,
+    lineHeight: 20,
+    color: colors.text,
+  },
+  cardSub: {
     fontFamily: fonts.regular,
     fontSize: 12,
     lineHeight: 16,
     color: colors.textSecondary,
   },
-  infoValue: {
-    fontFamily: fonts.bold,
+  detailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 52,
+  },
+  detailIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.softBackground,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  detailLabel: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.textSecondary,
+  },
+  detailValue: {
+    fontFamily: fonts.semibold,
     fontSize: 15,
     lineHeight: 20,
     color: colors.text,
@@ -324,11 +348,10 @@ const styles = StyleSheet.create({
   divider: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.border,
-    marginLeft: 54,
+    marginLeft: 48,
   },
   detailsLink: {
-    marginTop: 4,
-    marginBottom: 8,
+    marginTop: 2,
     minHeight: 40,
     flexDirection: 'row',
     alignItems: 'center',
@@ -341,7 +364,7 @@ const styles = StyleSheet.create({
     color: colors.primaryInk,
   },
   emptyBlock: {
-    paddingVertical: 18,
+    paddingVertical: 12,
     gap: 8,
     alignItems: 'center',
   },
@@ -358,7 +381,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   emptyAction: {
-    marginTop: 6,
+    marginTop: 4,
     minHeight: 40,
     paddingHorizontal: 16,
     borderRadius: radii.pill,
@@ -373,6 +396,7 @@ const styles = StyleSheet.create({
   },
   footer: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 10,
     paddingHorizontal: homeLayout.gutter,
     paddingTop: 10,
@@ -382,9 +406,9 @@ const styles = StyleSheet.create({
     ...shadow.soft,
   },
   secondaryBtn: {
-    flex: 1,
+    minWidth: 88,
     minHeight: 52,
-    borderRadius: radii.pill,
+    borderRadius: radii.md,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.white,
@@ -396,25 +420,10 @@ const styles = StyleSheet.create({
     fontFamily: fonts.semibold,
     fontSize: 14,
     color: colors.text,
-    textAlign: 'center',
   },
-  primaryBtn: {
+  primaryWrap: {
     flex: 1,
-    minHeight: 52,
-    borderRadius: radii.pill,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: space.sm,
-  },
-  primaryLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 14,
-    color: colors.text,
-    textAlign: 'center',
-  },
-  disabled: {
-    opacity: 0.45,
+    minWidth: 0,
   },
   pressed: {
     opacity: 0.82,

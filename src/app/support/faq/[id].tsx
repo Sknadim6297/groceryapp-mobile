@@ -15,6 +15,7 @@ import { AnimatedPressable } from '@/components/ui/AnimatedPressable';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import {
   relatedSupportFaqs,
@@ -166,7 +167,9 @@ export default function SupportFaqDetailsScreen() {
                 onPress={openLiveChat}
                 style={styles.chatCta}>
                 <AppIcon name="chat" color={colors.text} size={18} />
-                <Text style={styles.chatCtaLabel}>Chat with Support</Text>
+                <Text style={styles.chatCtaLabel}>
+                  {UI_PREVIEW_MODE ? 'Chat with Support' : 'Support Chat (Pending)'}
+                </Text>
               </AnimatedPressable>
             </Animated.View>
 

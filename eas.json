@@ -12,7 +12,43 @@
         "EXPO_PUBLIC_API_BASE_URL": "https://api.supertrading.online",
         "EXPO_PUBLIC_DEV_OTP": "off",
         "EXPO_PUBLIC_PRODUCTS_COMPANY": "8787888888",
-        "EXPO_PUBLIC_CASHFREE_ENV": "sandbox"
+        "EXPO_PUBLIC_CASHFREE_ENV": "sandbox",
+        "EXPO_PUBLIC_ENABLE_REAL_PAYMENTS": "off"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "client-apk": {
+      "distribution": "internal",
+      "developmentClient": false,
+      "environment": "preview",
+      "env": {
+        "EXPO_PUBLIC_UI_PREVIEW": "on",
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.supertrading.online",
+        "EXPO_PUBLIC_DEV_OTP": "off",
+        "EXPO_PUBLIC_PRODUCTS_COMPANY": "8787888888",
+        "EXPO_PUBLIC_CASHFREE_ENV": "sandbox",
+        "EXPO_PUBLIC_ENABLE_REAL_PAYMENTS": "off"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "preview": {
+      "extends": "client-apk"
+    },
+    "internal-qa": {
+      "distribution": "internal",
+      "developmentClient": false,
+      "environment": "preview",
+      "env": {
+        "EXPO_PUBLIC_UI_PREVIEW": "off",
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.supertrading.online",
+        "EXPO_PUBLIC_DEV_OTP": "off",
+        "EXPO_PUBLIC_PRODUCTS_COMPANY": "8787888888",
+        "EXPO_PUBLIC_CASHFREE_ENV": "sandbox",
+        "EXPO_PUBLIC_ENABLE_REAL_PAYMENTS": "off"
       },
       "android": {
         "buildType": "apk"
@@ -21,32 +57,17 @@
     "production": {
       "distribution": "store",
       "developmentClient": false,
+      "environment": "production",
       "env": {
         "EXPO_PUBLIC_UI_PREVIEW": "off",
         "EXPO_PUBLIC_API_BASE_URL": "https://api.supertrading.online",
         "EXPO_PUBLIC_DEV_OTP": "off",
-        "EXPO_PUBLIC_CASHFREE_ENV": "production"
+        "EXPO_PUBLIC_PRODUCTS_COMPANY": "8787888888",
+        "EXPO_PUBLIC_CASHFREE_ENV": "production",
+        "EXPO_PUBLIC_ENABLE_REAL_PAYMENTS": "off"
       },
       "android": {
         "buildType": "app-bundle"
-      }
-    },
-    "client-apk": {
-      "distribution": "internal",
-      "developmentClient": false,
-      "environment": "preview",
-      "env": {
-        "EXPO_PUBLIC_UI_PREVIEW": "ui-preview",
-        "EXPO_PUBLIC_API_BASE_URL": "https://api.supertrading.online",
-        "EXPO_PUBLIC_DEV_OTP": "off",
-        "EXPO_PUBLIC_PRODUCTS_COMPANY": "8787888888",
-        "EXPO_PUBLIC_CASHFREE_ENV": "sandbox"
-      },
-      "android": {
-        "buildType": "apk"
-      },
-      "cache": {
-        "disabled": true
       }
     }
   }

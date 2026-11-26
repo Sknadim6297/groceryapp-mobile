@@ -1,8 +1,8 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { AppIcon } from '@/components/ui/AppIcon';
 import type { CheckoutPaymentMethod } from '@/components/payment/checkoutPaymentMethods';
-import { colors, fonts, radii, shadow } from '@/constants/theme';
+import { AppIcon } from '@/components/ui/AppIcon';
+import { colors, fonts, radii } from '@/constants/theme';
 
 type PaymentMethodSelectCardProps = {
   method: CheckoutPaymentMethod;
@@ -19,12 +19,18 @@ export function PaymentMethodSelectCard({ method, selected, onSelect }: PaymentM
       onPress={onSelect}
       style={({ pressed }) => [styles.card, selected && styles.cardOn, pressed && styles.pressed]}>
       <View style={[styles.iconPlate, selected && styles.iconPlateOn]}>
-        <AppIcon name={method.icon} color={colors.text} size={20} />
+        <AppIcon name={method.icon} color={selected ? colors.primaryInk : colors.text} size={20} />
       </View>
       <View style={styles.copy}>
-        <Text style={styles.title}>{method.title}</Text>
+        <View style={styles.titleRow}>
+          <Text style={styles.title}>{method.title}</Text>
+          {method.demoBadge ? (
+            <View style={styles.badgePill}>
+              <Text style={styles.badge}>{method.demoBadge}</Text>
+            </View>
+          ) : null}
+        </View>
         <Text style={styles.subtitle}>{method.subtitle}</Text>
-        {method.demoBadge ? <Text style={styles.badge}>{method.demoBadge}</Text> : null}
       </View>
       <View style={[styles.radio, selected && styles.radioOn]}>
         {selected ? <View style={styles.radioDot} /> : null}
@@ -38,24 +44,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    minHeight: 72,
+    minHeight: 68,
     paddingVertical: 12,
     paddingHorizontal: 12,
     borderRadius: radii.md,
-    backgroundColor: colors.white,
-    borderWidth: StyleSheet.hairlineWidth,
+    backgroundColor: colors.softBackground,
+    borderWidth: 1.5,
     borderColor: colors.border,
-    ...shadow.soft,
   },
   cardOn: {
     borderColor: colors.primaryDark,
     backgroundColor: colors.softYellow,
   },
   iconPlate: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
-    backgroundColor: colors.softBackground,
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: colors.white,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -66,6 +71,12 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     gap: 2,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
   },
   title: {
     fontFamily: fonts.bold,
@@ -79,10 +90,15 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     color: colors.textSecondary,
   },
+  badgePill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radii.pill,
+    backgroundColor: colors.white,
+  },
   badge: {
-    marginTop: 2,
     fontFamily: fonts.semibold,
-    fontSize: 11,
+    fontSize: 10,
     lineHeight: 14,
     color: colors.primaryInk,
   },
@@ -106,6 +122,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primaryDark,
   },
   pressed: {
-    opacity: 0.86,
+    opacity: 0.88,
   },
 });

@@ -122,12 +122,12 @@ export function ProductDetailSkeleton() {
   );
 }
 
-/** Home-shaped skeleton: banner, categories, product rails. Keeps header outside. */
+/** Home-shaped skeleton: banner, 4x2 categories, product rails. Keeps header outside. */
 export function HomeCatalogSkeleton() {
   return (
     <View style={styles.home} accessibilityLabel="Loading home catalogue">
       <BannerSkeleton />
-      <CategoryChipSkeleton count={6} />
+      <CategoryChipSkeleton count={8} />
       <LoadingSkeleton height={18} width="45%" style={styles.sectionTitle} />
       <ProductGridSkeleton columns={2} count={4} />
       <LoadingSkeleton height={18} width="40%" style={styles.sectionTitle} />
@@ -154,7 +154,7 @@ export function ShopCatalogSkeleton({ cardWidth }: { cardWidth?: number }) {
 
 const styles = StyleSheet.create({
   base: {
-    backgroundColor: colors.borderSubtle,
+    backgroundColor: '#ECE8DC',
   },
   card: {
     flex: 1,

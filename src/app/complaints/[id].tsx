@@ -1,13 +1,13 @@
-import { Redirect, useLocalSearchParams } from 'expo-router';
+import { Redirect, router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AccountScreenShell } from '@/components/account/AccountScreenShell';
 import { AccountSectionCard } from '@/components/account/AccountSectionCard';
 import { DemoBanner } from '@/components/preview/DemoBanner';
-import { PlaceholderScreen } from '@/components/ui/PlaceholderScreen';
+import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
-import { colors, fonts } from '@/constants/theme';
+import { colors, fonts, radii } from '@/constants/theme';
 import { accountRoutes } from '@/navigation/accountRoutes';
 import { activateDeviceComplaintStore, findComplaint } from '@/services/complaintStore';
 import {
@@ -49,11 +49,29 @@ export default function ComplaintDetailScreen() {
 
   if (!UI_PREVIEW_MODE) {
     return (
-      <PlaceholderScreen
-        title="Complaint"
-        message="Complaint details require a live support API."
-        withHeader
-      />
+      <AccountScreenShell title="Complaint details" fallbackHref={accountRoutes.complaints}>
+        <BackendStatusBanner
+          title="Complaint Details Pending"
+          badgeLabel="Coming Soon"
+          icon="chat"
+          message="Live support ticket timelines and agent replies require a backend ticketing API."
+        />
+        <AccountSectionCard>
+          <Text style={styles.subject}>
+            {complaintId ? `Ticket #${complaintId}` : 'No ticket selected'}
+          </Text>
+          <Text style={styles.body}>
+            Submitted complaints and live support status updates will display here once the support backend is connected.
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back to Complaints"
+            onPress={() => router.replace(accountRoutes.complaints)}
+            style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}>
+            <Text style={styles.backBtnLabel}>Back to Help & Support</Text>
+          </Pressable>
+        </AccountSectionCard>
+      </AccountScreenShell>
     );
   }
 
@@ -154,5 +172,22 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
     color: colors.textSecondary,
+  },
+  backBtn: {
+    marginTop: 6,
+    minHeight: 44,
+    borderRadius: radii.pill,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+  },
+  backBtnLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 14,
+    color: colors.text,
+  },
+  pressed: {
+    opacity: 0.8,
   },
 });

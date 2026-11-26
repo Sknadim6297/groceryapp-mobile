@@ -16,6 +16,7 @@ import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { CatalogStatusPanel } from '@/components/ui/CatalogStatusPanel';
 import { ProductDetailSkeleton } from '@/components/ui/LoadingSkeleton';
+import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
 import { useCatalog } from '@/context/CatalogContext';
@@ -355,8 +356,16 @@ export default function ProductDetailScreen() {
                 ? ' Prices come from the live catalogue and may change when stock updates.'
                 : ' Prices shown are for this preview catalogue and may differ from a live store quote.'}
             </Text>
-            <Fact label="Return window" value="72 hours (store policy)" first />
-            <Fact label="Support" value="In-app Help & chat" />
+            {UI_PREVIEW_MODE ? (
+              <Fact label="Return window" value="72 hours (store policy)" first />
+            ) : (
+              <Fact
+                label="Catalogue source"
+                value={liveEnabled ? 'Store API (live prices)' : 'On-device catalogue'}
+                first
+              />
+            )}
+            <Fact label="Support" value="In-app Help Center & Chat" />
           </ProductAccordion>
 
           <ProductAccordion

@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ScrollView, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeIn, FadeInDown, FadeInUp } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -32,53 +32,57 @@ export default function IntroScreen() {
       <StatusBar style="dark" />
       <View pointerEvents="none" style={styles.circleLeft} />
       <View pointerEvents="none" style={styles.circleRight} />
-      <Animated.View entering={FadeIn.duration(420)} style={[styles.brand, { paddingTop: insets.top + 12 }]}>
-        <View style={styles.logoCard}>
-          <BrandLogo height={compact ? 72 : 86} />
-        </View>
-      </Animated.View>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(insets.bottom, 16) + 8 }]}
+        showsVerticalScrollIndicator={false}
+        bounces={false}>
+        <Animated.View entering={FadeIn.duration(420)} style={[styles.brand, { paddingTop: insets.top + 12 }]}>
+          <View style={styles.logoCard}>
+            <BrandLogo height={compact ? 72 : 86} />
+          </View>
+        </Animated.View>
 
-      <Animated.View entering={FadeInDown.delay(80).duration(520)} style={styles.stage}>
-        <View style={[styles.sideCard, styles.sideLeft]}>
-          <Image source={produce} style={styles.sideImage} contentFit="cover" accessible={false} />
-        </View>
-        <View style={styles.centerCard}>
-          <Image source={hero} style={styles.centerImage} contentFit="cover" accessible={false} />
-        </View>
-        <View style={[styles.sideCard, styles.sideRight]}>
-          <Image source={carrots} style={styles.sideImage} contentFit="cover" accessible={false} />
-        </View>
-      </Animated.View>
+        <Animated.View entering={FadeInDown.delay(80).duration(520)} style={styles.stage}>
+          <View style={[styles.sideCard, styles.sideLeft]}>
+            <Image source={produce} style={styles.sideImage} contentFit="cover" accessible={false} />
+          </View>
+          <View style={styles.centerCard}>
+            <Image source={hero} style={styles.centerImage} contentFit="cover" accessible={false} />
+          </View>
+          <View style={[styles.sideCard, styles.sideRight]}>
+            <Image source={carrots} style={styles.sideImage} contentFit="cover" accessible={false} />
+          </View>
+        </Animated.View>
 
-      <Animated.View entering={FadeInUp.delay(180).duration(480)} style={styles.copy}>
-        <Text accessibilityRole="header" maxFontSizeMultiplier={1.2} style={[styles.title, compact && styles.titleCompact]}>
-          Fresh groceries, delivered to your door.
-        </Text>
-      </Animated.View>
+        <Animated.View entering={FadeInUp.delay(180).duration(480)} style={styles.copy}>
+          <Text accessibilityRole="header" maxFontSizeMultiplier={1.2} style={[styles.title, compact && styles.titleCompact]}>
+            Fresh groceries, delivered to your door.
+          </Text>
+        </Animated.View>
 
-      <Animated.View
-        entering={FadeInUp.delay(260).duration(480)}
-        style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) + 8 }]}>
-        <View style={styles.highlights} accessibilityRole="summary">
-          {highlights.map((item, index) => (
-            <View key={item.label} style={[styles.highlight, index > 0 && styles.highlightSplit]}>
-              <Text maxFontSizeMultiplier={1.15} style={styles.highlightValue}>
-                {item.value}
-              </Text>
-              <Text maxFontSizeMultiplier={1.15} style={styles.highlightLabel}>
-                {item.label}
-              </Text>
-            </View>
-          ))}
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Get started"
-          onPress={openLogin}
-          style={({ pressed }) => [styles.start, pressed && styles.pressed]}>
-          <Text style={styles.startLabel}>Get Started</Text>
-        </Pressable>
-      </Animated.View>
+        <Animated.View entering={FadeInUp.delay(260).duration(480)} style={styles.footer}>
+          <View style={styles.highlights} accessibilityRole="summary">
+            {highlights.map((item, index) => (
+              <View key={item.label} style={[styles.highlight, index > 0 && styles.highlightSplit]}>
+                <Text maxFontSizeMultiplier={1.15} style={styles.highlightValue}>
+                  {item.value}
+                </Text>
+                <Text maxFontSizeMultiplier={1.15} style={styles.highlightLabel}>
+                  {item.label}
+                </Text>
+              </View>
+            ))}
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Get started"
+            onPress={openLogin}
+            style={({ pressed }) => [styles.start, pressed && styles.pressed]}>
+            <Text style={styles.startLabel}>Get Started</Text>
+          </Pressable>
+        </Animated.View>
+      </ScrollView>
     </View>
   );
 }
@@ -88,6 +92,12 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.brightYellow,
     overflow: 'hidden',
+  },
+  scroll: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
   },
   circleLeft: {
     position: 'absolute',

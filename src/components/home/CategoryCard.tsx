@@ -29,11 +29,11 @@ export function CategoryCard({ category, compact, largeImage = false }: Category
 
     if (liveEnabled) {
       const asParent = liveTree.find((parent) => parent.id === category.id);
-      if (
-        asParent &&
-        (asParent.children.length > 1 || asParent.children.some((child) => child.id !== asParent.id))
-      ) {
-        router.push({ pathname: '/category/[id]', params: { id: asParent.id } });
+      if (asParent) {
+        router.push({
+          pathname: '/shop',
+          params: { category: asParent.id, parent: asParent.name },
+        });
         return;
       }
       router.push({ pathname: '/shop', params: { category: category.id } });
@@ -41,13 +41,12 @@ export function CategoryCard({ category, compact, largeImage = false }: Category
     }
 
     const parentId = resolveParentIdForCategory(category.id);
-    if (parentId) {
-      router.push({ pathname: '/category/[id]', params: { id: parentId } });
-      return;
-    }
     router.push({
       pathname: '/shop',
-      params: { category: category.id },
+      params: {
+        category: parentId ?? category.id,
+        parent: category.name,
+      },
     });
   }
 

@@ -3,7 +3,8 @@ import { router } from 'expo-router';
 import { memo, useCallback } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View, type ListRenderItem } from 'react-native';
 
-import { colors, fonts, homeLayout } from '@/constants/theme';
+import { SectionHeader } from '@/components/home/SectionHeader';
+import { colors, fonts, homeLayout, radii, shadow } from '@/constants/theme';
 import type { DemoBrand } from '@/types/catalog';
 import { brandInitials } from '@/utils/brandIdentity';
 
@@ -50,9 +51,9 @@ export function BrandCarousel({ brands }: BrandCarouselProps) {
 
   return (
     <View style={styles.section} testID="shop-by-brand">
-      <Text accessibilityRole="header" style={styles.heading}>
-        Shop by Brand
-      </Text>
+      <View style={styles.headerWrap}>
+        <SectionHeader title="Shop by Brand" />
+      </View>
       <FlatList
         horizontal
         data={brands as DemoBrand[]}
@@ -91,7 +92,7 @@ const BrandTile = memo(function BrandTile({ brand }: { brand: DemoBrand }) {
           </View>
         )}
       </View>
-      <Text numberOfLines={2} style={styles.name}>
+      <Text numberOfLines={2} maxFontSizeMultiplier={1.15} style={styles.name}>
         {brand.name}
       </Text>
     </Pressable>
@@ -100,45 +101,41 @@ const BrandTile = memo(function BrandTile({ brand }: { brand: DemoBrand }) {
 
 const styles = StyleSheet.create({
   section: {
-    marginHorizontal: homeLayout.gutter,
-    marginTop: 14,
-    marginBottom: 4,
+    marginTop: 18,
+    marginBottom: 2,
+    gap: 10,
   },
-  heading: {
-    fontFamily: fonts.bold,
-    fontSize: 18,
-    lineHeight: 22,
-    color: colors.text,
-    marginBottom: 12,
-    paddingHorizontal: 2,
+  headerWrap: {
+    paddingHorizontal: homeLayout.gutter,
   },
   row: {
-    gap: 12,
-    paddingRight: 8,
+    paddingHorizontal: homeLayout.gutter,
+    gap: 10,
     paddingBottom: 4,
   },
   card: {
-    width: 88,
+    width: 82,
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
   },
   pressed: {
     opacity: 0.78,
   },
   markFrame: {
-    width: 76,
-    height: 76,
-    borderRadius: 16,
+    width: 74,
+    height: 74,
+    borderRadius: radii.md,
     backgroundColor: colors.white,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
+    ...shadow.soft,
   },
   mark: {
-    width: '78%',
-    height: '78%',
+    width: '76%',
+    height: '76%',
   },
   markFallback: {
     width: '100%',
@@ -149,8 +146,8 @@ const styles = StyleSheet.create({
   },
   markLetter: {
     fontFamily: fonts.bold,
-    fontSize: 22,
-    lineHeight: 26,
+    fontSize: 20,
+    lineHeight: 24,
     color: colors.primaryInk,
   },
   name: {

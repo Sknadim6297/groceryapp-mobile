@@ -1,10 +1,10 @@
-import { LinearGradient } from 'expo-linear-gradient';
 import { Redirect, router, useIsFocused } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
@@ -19,18 +19,98 @@ import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
+import { useCustomerProfile } from '@/context/CustomerProfileContext';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
 import { profileRoutes } from '@/navigation/profileRoutes';
-import { canUseDevelopmentHome } from '@/services/devOtp';
+import { canUseDevelopmentHome, isDevOtpEnabled } from '@/services/devOtp';
+import {
+  fetchCustomerOrderSummary,
+  mergeOrdersForDisplay,
+  type RemoteOrderSummary,
+} from '@/services/ordersApi';
 import { filterOrders, isActiveOrder, type OrdersFilterId } from '@/utils/orderListing';
 
 export default function OrdersScreen() {
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
   const { hydrated, session, devSession } = useAuthSession();
-  const { orders } = usePreviewSession();
+  const { profile } = useCustomerProfile();
+  const { orders: localOrders } = usePreviewSession();
   const [filter, setFilter] = useState<OrdersFilterId>('all');
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [remoteOrders, setRemoteOrders] = useState<RemoteOrderSummary[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const customerId = session?.customerId?.trim() ?? '';
+  const mobile = profile?.mobile?.trim() || session?.mobile?.trim() || '';
+  const canQueryLive = Boolean(!isDevOtpEnabled() && (customerId || mobile));
+
+  const loadOrders = useCallback(
+    async (options?: { refresh?: boolean; signal?: AbortSignal }) => {
+      if (!canQueryLive) {
+        setRemoteOrders([]);
+        setErrorMessage(null);
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
+      if (options?.refresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setErrorMessage(null);
+      try {
+        const result = await fetchCustomerOrderSummary({
+          customerId,
+          mobile,
+          signal: options?.signal,
+        });
+        if (options?.signal?.aborted) {
+          return;
+        }
+        if (result.kind === 'ready') {
+          setRemoteOrders(result.orders);
+          setErrorMessage(null);
+        } else if (result.kind === 'empty') {
+          setRemoteOrders([]);
+          setErrorMessage(null);
+        } else {
+          setRemoteOrders([]);
+          setErrorMessage(result.message);
+        }
+      } finally {
+        if (!options?.signal?.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [canQueryLive, customerId, mobile],
+  );
+
+  useEffect(() => {
+    if (!hydrated || !focused) {
+      return;
+    }
+    let active = true;
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadOrders({ signal: controller.signal });
+      }
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [focused, hydrated, loadOrders]);
+
+  const orders = useMemo(
+    () => mergeOrdersForDisplay(remoteOrders, localOrders),
+    [localOrders, remoteOrders],
+  );
 
   const counts = useMemo(
     () => ({
@@ -60,12 +140,21 @@ export default function OrdersScreen() {
 
   return (
     <View style={styles.screen}>
-      <AppScreenHeader title="My Orders" fallbackHref={profileRoutes.profile} />
+      <AppScreenHeader title="My orders" fallbackHref={profileRoutes.profile} />
 
       <FlatList
         data={visible}
         keyExtractor={(order) => order.id}
         style={styles.list}
+        refreshControl={
+          canQueryLive ? (
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => void loadOrders({ refresh: true })}
+              tintColor={colors.primaryInk}
+            />
+          ) : undefined
+        }
         contentContainerStyle={[
           styles.listContent,
           { paddingBottom: Math.max(insets.bottom, 28) },
@@ -73,60 +162,38 @@ export default function OrdersScreen() {
         ]}
         ListHeaderComponent={
           <View style={styles.headerBlock}>
-            <LinearGradient
-              colors={['#FFF7CC', '#FFE566', '#FACC15']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={styles.hero}>
-              <View style={styles.heroGlow} />
-              <View style={styles.heroTop}>
-                <View style={styles.heroBadge}>
-                  <AppIcon name="bag" color={colors.text} size={18} />
-                </View>
-                <Text style={styles.heroEyebrow}>Mayapur Bazaar</Text>
-              </View>
-              <Text style={styles.heroTitle}>Your orders</Text>
-              <Text style={styles.heroSubtitle}>
-                Track groceries from checkout to your door — fresh, fast, and local.
-              </Text>
-
-              <View style={styles.statRow}>
-                <View style={styles.statCard}>
-                  <Text style={styles.statValue}>{counts.active}</Text>
-                  <Text style={styles.statLabel}>Active</Text>
-                </View>
-                <View style={styles.statCard}>
-                  <Text style={styles.statValue}>{counts.delivered}</Text>
-                  <Text style={styles.statLabel}>Delivered</Text>
-                </View>
-                <View style={styles.statCard}>
-                  <Text style={styles.statValue}>{counts.all}</Text>
-                  <Text style={styles.statLabel}>Total</Text>
-                </View>
-              </View>
-            </LinearGradient>
-
             {UI_PREVIEW_MODE ? (
-              <DemoBanner message="Demo orders for UI preview — nothing was placed at a store." />
+              <DemoBanner message="Demo orders for UI preview — live server orders also load when signed in." />
+            ) : null}
+
+            {errorMessage && orders.length > 0 ? (
+              <View style={styles.inlineNotice}>
+                <AppIcon name="info" color={colors.primaryInk} size={16} />
+                <Text style={styles.inlineNoticeText}>{errorMessage}</Text>
+                <Pressable onPress={() => void loadOrders()} hitSlop={8}>
+                  <Text style={styles.inlineRetry}>Retry</Text>
+                </Pressable>
+              </View>
             ) : null}
 
             <OrdersFilterChips value={filter} onChange={setFilter} counts={counts} />
           </View>
         }
         ListEmptyComponent={
-          !UI_PREVIEW_MODE || orders.length === 0 ? (
+          loading ? (
+            <View style={styles.empty}>
+              <ActivityIndicator color={colors.primaryInk} size="large" />
+              <Text style={styles.emptyBody}>Loading your orders…</Text>
+            </View>
+          ) : errorMessage ? (
+            <ErrorOrdersState message={errorMessage} onRetry={() => void loadOrders()} />
+          ) : orders.length === 0 ? (
             <EmptyOrdersState />
           ) : (
             <FilterEmptyState filter={filter} />
           )
         }
-        renderItem={({ item }) => (
-          <OrderCard
-            order={item}
-            expanded={expandedId === item.id}
-            onToggle={() => setExpandedId((current) => (current === item.id ? null : item.id))}
-          />
-        )}
+        renderItem={({ item }) => <OrderCard order={item} />}
         ItemSeparatorComponent={() => <View style={styles.separator} />}
         showsVerticalScrollIndicator={false}
         testID="orders-list"
@@ -135,26 +202,44 @@ export default function OrdersScreen() {
   );
 }
 
+function ErrorOrdersState({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <View style={styles.empty} testID="orders-error">
+      <View style={styles.emptyIcon}>
+        <AppIcon name="info" color={colors.danger} size={24} />
+      </View>
+      <Text style={styles.emptyTitle}>Couldn’t load orders</Text>
+      <Text style={styles.emptyBody}>{message}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Retry loading orders"
+        onPress={onRetry}
+        style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}>
+        <Text style={styles.primaryLabel}>Retry</Text>
+      </Pressable>
+    </View>
+  );
+}
+
 function EmptyOrdersState() {
   return (
     <View style={styles.empty} testID="orders-empty">
-      <LinearGradient colors={['#FEF9C3', '#FDE68A']} style={styles.emptyIcon}>
-        <AppIcon name="basket" color={colors.text} size={30} />
-      </LinearGradient>
-      <Text style={styles.emptyTitle}>{UI_PREVIEW_MODE ? 'No demo orders yet' : 'Order history unavailable'}</Text>
+      <View style={styles.emptyIcon}>
+        <AppIcon name="bag" color={colors.primaryInk} size={26} />
+      </View>
+      <Text style={styles.emptyTitle}>No orders yet</Text>
       <Text style={styles.emptyBody}>
         {UI_PREVIEW_MODE
-          ? 'Demo orders will appear here after a simulated checkout, or from seeded preview fixtures.'
-          : 'Live order history is not connected yet. No sample orders were invented for this account.'}
+          ? 'Orders from checkout will show up here.'
+          : 'When you place an order, it will appear in this list.'}
       </Text>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Start Shopping"
         onPress={() => router.push('/shop')}
-        style={({ pressed }) => [styles.shopButton, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
         testID="orders-start-shopping">
-        <AppIcon name="bag" color={colors.text} size={18} />
-        <Text style={styles.shopLabel}>Start Shopping</Text>
+        <Text style={styles.primaryLabel}>Start shopping</Text>
       </Pressable>
     </View>
   );
@@ -165,21 +250,21 @@ function FilterEmptyState({ filter }: { filter: OrdersFilterId }) {
     filter === 'active'
       ? 'No active orders right now.'
       : filter === 'delivered'
-        ? 'No delivered orders in this filter.'
-        : 'No orders in this list.';
+        ? 'No delivered orders yet.'
+        : 'Nothing in this filter.';
   return (
     <View style={styles.empty}>
-      <View style={styles.filterEmptyIcon}>
-        <AppIcon name="box" color={colors.primaryInk} size={26} />
+      <View style={styles.emptyIcon}>
+        <AppIcon name="box" color={colors.primaryInk} size={24} />
       </View>
       <Text style={styles.emptyTitle}>{copy}</Text>
-      <Text style={styles.emptyBody}>Try another filter, or browse Shop for fresh groceries.</Text>
+      <Text style={styles.emptyBody}>Try another filter, or browse the shop.</Text>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Browse Shop"
         onPress={() => router.push('/shop')}
         style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}>
-        <Text style={styles.secondaryLabel}>Browse Shop</Text>
+        <Text style={styles.secondaryLabel}>Browse shop</Text>
       </Pressable>
     </View>
   );
@@ -188,7 +273,7 @@ function FilterEmptyState({ filter }: { filter: OrdersFilterId }) {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: colors.warmBackground,
+    backgroundColor: colors.white,
   },
   centered: {
     alignItems: 'center',
@@ -211,90 +296,29 @@ const styles = StyleSheet.create({
     gap: space.md,
     marginBottom: space.md,
   },
-  hero: {
-    borderRadius: radii.sheet,
-    paddingHorizontal: space.lg,
-    paddingTop: space.lg,
-    paddingBottom: space.lg,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: '#FDE68A',
-    ...shadow.soft,
-  },
-  heroGlow: {
-    position: 'absolute',
-    top: -36,
-    right: -28,
-    width: 140,
-    height: 140,
-    borderRadius: 70,
-    backgroundColor: 'rgba(255,255,255,0.35)',
-  },
-  heroTop: {
+  inlineNotice: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    marginBottom: 10,
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: radii.md,
+    backgroundColor: colors.softYellow,
   },
-  heroBadge: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
-    backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  heroEyebrow: {
-    fontFamily: fonts.semibold,
+  inlineNoticeText: {
+    flex: 1,
+    fontFamily: fonts.regular,
     fontSize: 12,
     lineHeight: 16,
+    color: colors.text,
+  },
+  inlineRetry: {
+    fontFamily: fonts.bold,
+    fontSize: 12,
     color: colors.primaryInk,
-    letterSpacing: 0.3,
-  },
-  heroTitle: {
-    fontFamily: fonts.bold,
-    fontSize: 28,
-    lineHeight: 34,
-    color: colors.text,
-  },
-  heroSubtitle: {
-    marginTop: 6,
-    fontFamily: fonts.regular,
-    fontSize: 14,
-    lineHeight: 20,
-    color: 'rgba(17, 24, 39, 0.72)',
-    maxWidth: 320,
-  },
-  statRow: {
-    marginTop: space.lg,
-    flexDirection: 'row',
-    gap: space.sm,
-  },
-  statCard: {
-    flex: 1,
-    backgroundColor: 'rgba(255,255,255,0.78)',
-    borderRadius: radii.md,
-    paddingVertical: 12,
-    paddingHorizontal: 10,
-    alignItems: 'center',
-    gap: 2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.9)',
-  },
-  statValue: {
-    fontFamily: fonts.bold,
-    fontSize: 20,
-    lineHeight: 24,
-    color: colors.text,
-  },
-  statLabel: {
-    fontFamily: fonts.medium,
-    fontSize: 11,
-    lineHeight: 14,
-    color: colors.textSecondary,
   },
   separator: {
-    height: 14,
+    height: 12,
   },
   empty: {
     flexGrow: 1,
@@ -302,20 +326,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 28,
     paddingVertical: 48,
-    gap: 10,
+    gap: 8,
   },
   emptyIcon: {
-    width: 84,
-    height: 84,
-    borderRadius: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 8,
-  },
-  filterEmptyIcon: {
-    width: 72,
-    height: 72,
-    borderRadius: 22,
+    width: 64,
+    height: 64,
+    borderRadius: 20,
     backgroundColor: colors.softYellow,
     alignItems: 'center',
     justifyContent: 'center',
@@ -323,8 +339,8 @@ const styles = StyleSheet.create({
   },
   emptyTitle: {
     fontFamily: fonts.bold,
-    fontSize: 20,
-    lineHeight: 26,
+    fontSize: 18,
+    lineHeight: 24,
     color: colors.text,
     textAlign: 'center',
   },
@@ -335,37 +351,36 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     textAlign: 'center',
     marginBottom: 8,
+    maxWidth: 280,
   },
-  shopButton: {
-    minHeight: 50,
-    minWidth: 188,
-    paddingHorizontal: 22,
-    borderRadius: radii.pill,
+  primaryButton: {
+    minHeight: 46,
+    minWidth: 160,
+    paddingHorizontal: 20,
+    borderRadius: radii.md,
     backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
-    flexDirection: 'row',
-    gap: 8,
     ...shadow.soft,
   },
-  shopLabel: {
+  primaryLabel: {
     fontFamily: fonts.bold,
-    fontSize: 15,
-    lineHeight: 20,
+    fontSize: 14,
+    lineHeight: 18,
     color: colors.text,
   },
   secondaryButton: {
-    minHeight: 46,
-    paddingHorizontal: 20,
-    borderRadius: radii.pill,
-    borderWidth: 1.5,
-    borderColor: colors.primaryDark,
+    minHeight: 44,
+    paddingHorizontal: 18,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
     backgroundColor: colors.white,
     alignItems: 'center',
     justifyContent: 'center',
   },
   secondaryLabel: {
-    fontFamily: fonts.bold,
+    fontFamily: fonts.semibold,
     fontSize: 14,
     color: colors.primaryInk,
   },

@@ -1,14 +1,47 @@
+import type { DeliveryHandoff } from '@/types/order';
+
 /**
- * Types for live Cashfree payment APIs published on api.supertrading.online Help.
- * Request field names match CashfreePaymentRequest exactly.
+ * Types for live Cashfree payment APIs published on api.supertrading.online/Help.
+ * Request field names match CashfreePaymentRequest, DeliveryAddressModel, and CartItemModel exactly.
  */
+
+export type CashfreeDeliveryAddressModel = {
+  AddressId: string;
+  ReceiverName: string;
+  ReceiverPhone: string;
+  AddressLine1: string;
+  AddressLine2: string;
+  Landmark: string;
+  City: string;
+  State: string;
+  Pincode: string;
+  Latitude: number;
+  Longitude: number;
+  DeliveryInstructions: string;
+};
+
+export type CashfreeCartItemModel = {
+  ProductId: string;
+  ProductName: string;
+  Quantity: number;
+  Unit: string;
+  UnitPrice: number;
+  TotalPrice: number;
+};
 
 export type CashfreePaymentCreateRequest = {
   CustomerId: string;
   CustomerName: string;
-  CustomerEmail: string;
   CustomerPhone: string;
-  Amount: number;
+  CustomerEmail: string;
+  PaymentMode: string;
+  Currency: string;
+  Subtotal: number;
+  DeliveryCharge: number;
+  DiscountAmount: number;
+  TotalAmount: number;
+  DeliveryAddress: CashfreeDeliveryAddressModel;
+  CartItems: CashfreeCartItemModel[];
 };
 
 export type CashfreePaymentCreateSuccess = {
@@ -71,6 +104,10 @@ export type PendingPaymentSnapshot = {
   customerPhone: string;
   addressTitle: string;
   addressLine: string;
+  /** Selected delivery pin, kept so a resumed/retried payment still has the exact address. */
+  deliveryCoordinates?: { latitude: number; longitude: number };
+  /** Customer-confirmed delivery details for the driver (kept locally until the order API accepts them). */
+  deliveryHandoff?: DeliveryHandoff;
   itemSummary: { id: string; name: string; quantity: number; unit?: string }[];
   /** Prevents double Pay Now for the same session. */
   submitToken: string;

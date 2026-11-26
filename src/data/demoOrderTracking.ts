@@ -29,7 +29,7 @@ const DEMO_2042_TRACKING: DemoOrderTracking = {
   etaRangeLabel: '35 min away',
   statusChipLabel: 'On the way',
   paymentChipLabel: 'Demo paid',
-  demoNotice: 'Demo Tracking — simulated map, not live GPS or road routing',
+  demoNotice: 'Demo tracking — status and ETA are illustrative. The map shows your delivery pin only; rider location is not live.',
 };
 
 const TRACKING_BY_ORDER: Record<string, DemoOrderTracking> = {

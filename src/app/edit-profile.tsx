@@ -88,6 +88,8 @@ function EditProfileBody({ mobile, initial }: { mobile: string; initial: Custome
   const keyboardCover = useKeyboardOverlap();
   const keyboardOverlap = Platform.OS === 'android' ? keyboardCover : 0;
   const { showToast } = useToast();
+  const { session, updateSessionName } = useAuthSession();
+  const { account, setAccount } = useCustomerAccount();
   const { saveProfile } = useCustomerProfile();
   const [draft, setDraft] = useState<CustomerProfileDraft>(initial);
   const [nameError, setNameError] = useState<string | null>(null);
@@ -174,8 +176,20 @@ function EditProfileBody({ mobile, initial }: { mobile: string; initial: Custome
       return;
     }
 
+    // Keep active session + in-memory account name synchronized with saved profile edits.
+    if (session) {
+      await updateSessionName(payload.name);
+    }
+    if (account && account.mobile === mobile) {
+      setAccount({
+        ...account,
+        name: payload.name,
+      });
+    }
+
     // Local vault is the source of truth. Best-effort server update must never fake success.
     let serverSynced = false;
+    let remoteMessage: string | null = null;
     if (isValidIndiaMobile(mobile)) {
       const built = buildCustomerUpdate({
         mobile,
@@ -187,6 +201,9 @@ function EditProfileBody({ mobile, initial }: { mobile: string; initial: Custome
         try {
           const remote = await updateCustomer(built.body);
           serverSynced = remote.confirmed === true;
+          if (!serverSynced && remote.message) {
+            remoteMessage = remote.message;
+          }
         } catch {
           serverSynced = false;
         }
@@ -198,7 +215,9 @@ function EditProfileBody({ mobile, initial }: { mobile: string; initial: Custome
       serverSynced ? 'success' : 'info',
       serverSynced
         ? 'Profile updated.'
-        : 'Profile saved on this device. Server sync was not confirmed.',
+        : remoteMessage
+          ? `Saved on this device. ${remoteMessage}`
+          : 'Profile saved on this device. Server sync was not confirmed.',
     );
 
     if (router.canGoBack()) {

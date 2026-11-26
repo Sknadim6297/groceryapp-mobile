@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -7,53 +7,71 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CatalogImage } from '@/components/home/CatalogImage';
-import { SideMenu } from '@/components/home/SideMenu';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { SoftIcon } from '@/components/ui/SoftIcon';
-import { BRAND_NAME } from '@/constants/brand';
-import { UI_PREVIEW_MODE } from '@/constants/preview';
-import { colors, fonts } from '@/constants/theme';
-import { addressesSelectHref, locationRoutes } from '@/navigation/locationRoutes';
-import { profileRoutes } from '@/navigation/profileRoutes';
 import { useToast } from '@/components/ui/AppToast';
+import { UI_PREVIEW_MODE } from '@/constants/preview';
+import { colors, fonts, radii, shadow, space } from '@/constants/theme';
 import { useDeliveryLocation } from '@/context/DeliveryLocationContext';
 import { useMockCart } from '@/context/MockCartContext';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
-import { useSavedAddresses } from '@/context/SavedAddressesContext';
-import { useSavedCarts } from '@/context/SavedCartsContext';
-import { computeDemoCouponDiscount, demoCouponById, isCouponExpired } from '@/data/demoCoupons';
+import { useWishlist } from '@/context/WishlistContext';
+import {
+  computeDemoCouponDiscount,
+  DEMO_COUPONS,
+  demoCouponById,
+  isCouponExpired,
+} from '@/data/demoCoupons';
 import { formatDeliveryAddress } from '@/data/referenceLocations';
 import { isProductInStock } from '@/data/resolveWishlistProducts';
 import { useResolvedCartLines } from '@/hooks/useResolvedCartLines';
-import { isCompleteDeliveryLocation } from '@/utils/deliveryAddress';
+import { locationRoutes } from '@/navigation/locationRoutes';
+import { profileRoutes } from '@/navigation/profileRoutes';
 import { buildCartBill, formatRupee, type CartLine } from '@/utils/cartBill';
+import { isCompleteDeliveryLocation } from '@/utils/deliveryAddress';
+import { hapticLight, hapticSelection } from '@/utils/haptics';
+
+type SlotMode = 'now' | 'later';
 
 export function ReviewCartScreen() {
   const insets = useSafeAreaInsets();
-  const scrollRef = useRef<{ scrollTo: (options: { y: number; animated?: boolean }) => void } | null>(null);
-  const billOffset = useRef(0);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [saveOpen, setSaveOpen] = useState(false);
-  const [saveName, setSaveName] = useState('');
-  // Cart tab always shows the persistent basket — never Buy Now session lines.
+  const [slot, setSlot] = useState<SlotMode>('now');
   const { showToast } = useToast();
-  const { hydrated: cartHydrated, quantities, leaveAtDoor, setQuantity, setLeaveAtDoor, clearBuyNow, clearCart } =
+  const { hydrated: cartHydrated, leaveAtDoor, setQuantity, setLeaveAtDoor, clearBuyNow, clearCart } =
     useMockCart();
   const { lines, known, missing, catalogReady } = useResolvedCartLines();
-  const { couponId } = usePreviewSession();
-  const { confirmed, beginAddressBookPick, beginLocationEdit } = useDeliveryLocation();
-  const { addresses, hydrated } = useSavedAddresses();
-  const { saveCurrentCart } = useSavedCarts();
+  const { couponId, setCouponId } = usePreviewSession();
+  const { confirmed, beginLocationEdit } = useDeliveryLocation();
+  const { isSaved, toggle: toggleWish } = useWishlist();
+
   const inStockKnown = known.filter((line) => isProductInStock(line.product));
   const outOfStockKnown = known.filter((line) => !isProductInStock(line.product));
   const bill = buildCartBill(
     inStockKnown.map((line) => ({ product: line.product, quantity: line.quantity }) satisfies CartLine),
+  );
+
+  const foundCoupon = UI_PREVIEW_MODE ? demoCouponById(couponId) : undefined;
+  const coupon = foundCoupon && !isCouponExpired(foundCoupon) ? foundCoupon : undefined;
+  const couponOff = coupon ? computeDemoCouponDiscount(coupon, bill.itemTotal) : 0;
+  const payable = Math.max(0, bill.subtotal - couponOff);
+  const hasComplete = isCompleteDeliveryLocation(confirmed);
+  const fullAddress = hasComplete && confirmed ? formatDeliveryAddress(confirmed) : 'Select delivery location';
+  const addressShort =
+    hasComplete && confirmed
+      ? [confirmed.locality, confirmed.city].filter(Boolean).join(', ') || fullAddress
+      : 'Add delivery address';
+
+  const offerSuggestions = useMemo(
+    () =>
+      UI_PREVIEW_MODE
+        ? DEMO_COUPONS.filter((row) => !isCouponExpired(row) && row.id !== coupon?.id).slice(0, 1)
+        : [],
+    [coupon?.id],
   );
 
   function confirmClearCart() {
@@ -70,75 +88,82 @@ export function ReviewCartScreen() {
     ]);
   }
 
-  function openSaveCart() {
-    setSaveName('My cart');
-    setSaveOpen(true);
-  }
-
-  function commitSaveCart() {
-    const saved = saveCurrentCart(saveName, quantities);
-    if (!saved) {
-      showToast('error', 'Could not save. Enter a name and keep at least one item.');
-      return;
-    }
-    setSaveOpen(false);
-    setSaveName('');
-    showToast('success', `Saved “${saved.name}” on this device.`);
-  }
-  const foundCoupon = UI_PREVIEW_MODE ? demoCouponById(couponId) : undefined;
-  const coupon = foundCoupon && !isCouponExpired(foundCoupon) ? foundCoupon : undefined;
-  const couponOff = coupon ? computeDemoCouponDiscount(coupon, bill.itemTotal) : 0;
-  const payable = Math.max(0, bill.subtotal - couponOff);
-  const hasComplete = isCompleteDeliveryLocation(confirmed);
-  const address = hasComplete && confirmed ? formatDeliveryAddress(confirmed) : 'Select delivery location';
-  const addressLabel = hasComplete && confirmed?.label ? `Delivery to ${confirmed.label.toUpperCase()}` : 'Delivery address';
-
   function openLocation() {
-    if (hydrated && addresses.length > 0) {
-      beginAddressBookPick({ selectMode: true, returnTo: '/cart' });
-      router.push(addressesSelectHref());
-      return;
-    }
-    // Change-location only — Set Location must return to Cart, not reopen search.
     beginLocationEdit('change', { returnTo: '/cart' });
     router.push(locationRoutes.search);
   }
 
-  function showBill() {
-    scrollRef.current?.scrollTo({ y: Math.max(0, billOffset.current - 8), animated: true });
+  function applyOffer(id: string) {
+    if (!UI_PREVIEW_MODE) {
+      router.push('/coupons');
+      return;
+    }
+    setCouponId(id);
+    showToast('success', 'Offer applied on this device (preview).');
+  }
+
+  function removeOffer() {
+    setCouponId(null);
+    showToast('success', 'Offer removed.');
+  }
+
+  function continueCheckout() {
+    if (inStockKnown.length === 0) {
+      return;
+    }
+    if (confirmed) {
+      clearBuyNow();
+      router.push({
+        pathname: '/checkout',
+        params: { checkoutMode: 'CART_CHECKOUT' },
+      });
+      return;
+    }
+    openLocation();
   }
 
   return (
     <View style={styles.screen}>
-      <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
+      <View style={[styles.header, { paddingTop: insets.top + 6 }]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Go back"
           hitSlop={8}
           onPress={() => (router.canGoBack() ? router.back() : router.replace('/home'))}
           style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}>
-          <AppIcon name="back" color={colors.text} size={24} />
+          <AppIcon name="back" color={colors.text} size={22} />
         </Pressable>
-        <View style={styles.headerCopy}>
-          <Text style={styles.headerTitle}>Review Cart</Text>
-          <Text style={styles.headerSubtitle}>{BRAND_NAME}</Text>
-        </View>
+
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Profile"
+          accessibilityLabel={`Basket. ${addressShort}`}
+          onPress={openLocation}
+          style={styles.headerCopy}>
+          <Text style={styles.headerTitle}>Basket</Text>
+          <View style={styles.addressChip}>
+            <AppIcon name="mapPin" color={colors.primaryInk} size={12} />
+            <Text numberOfLines={1} style={styles.headerSubtitle}>
+              {addressShort}
+            </Text>
+            <AppIcon name="chevronDown" color={colors.textSecondary} size={14} />
+          </View>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Search shop"
           hitSlop={8}
-          onPress={() => router.push(profileRoutes.profile)}
-          style={({ pressed }) => [styles.headerAction, pressed && styles.pressed]}>
-          <AppIcon name="profile" color={colors.white} size={24} />
+          onPress={() => router.push('/shop')}
+          style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}>
+          <AppIcon name="search" color={colors.text} size={20} />
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Menu"
-          accessibilityState={{ expanded: menuOpen }}
+          accessibilityLabel="Wishlist"
           hitSlop={8}
-          onPress={() => setMenuOpen(true)}
-          style={({ pressed }) => [styles.headerAction, pressed && styles.pressed]}>
-          <AppIcon name="menu" color={colors.white} size={24} />
+          onPress={() => router.push(profileRoutes.wishlist)}
+          style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}>
+          <AppIcon name="heart" color={colors.text} size={20} />
         </Pressable>
       </View>
 
@@ -151,8 +176,8 @@ export function ReviewCartScreen() {
       ) : lines.length === 0 ? (
         <View style={styles.empty}>
           <SoftIcon name="basket" size={56} />
-          <Text style={styles.emptyTitle}>Your cart is empty</Text>
-          <Text style={styles.emptyCopy}>Add items from the shop. Your cart is saved on this device for your account.</Text>
+          <Text style={styles.emptyTitle}>Your basket is empty</Text>
+          <Text style={styles.emptyCopy}>Add items from Home or Shop. Your cart stays on this device.</Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Browse the shop"
@@ -170,138 +195,202 @@ export function ReviewCartScreen() {
       ) : (
         <>
           <ScrollView
-            ref={(node) => {
-              scrollRef.current = node;
-            }}
             style={styles.scroll}
             contentContainerStyle={styles.content}
             showsVerticalScrollIndicator={false}>
-            <View style={styles.savings} accessibilityRole="summary">
-              <Text style={styles.savingsLeft}>
-                {bill.savings > 0 ? `${formatRupee(bill.savings)} Savings` : 'No savings on this cart'}
-              </Text>
-              <Text style={styles.savingsRight}>Delivery fee is not confirmed</Text>
-            </View>
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={UI_PREVIEW_MODE ? 'Apply a simulated coupon' : 'Apply coupons. Coupons are not connected yet.'}
-              onPress={() => router.push(UI_PREVIEW_MODE ? '/coupons' : '/shop')}
-              style={({ pressed }) => [styles.card, styles.coupon, pressed && styles.pressed]}>
-              <SoftIcon name="coupon" size={28} />
-              <View style={styles.couponCopy}>
-                <Text style={styles.cardTitle}>Apply Coupons</Text>
-                <Text style={styles.cardSub}>
-                  {coupon ? `${coupon.title}. Simulated, not a live offer.` : UI_PREVIEW_MODE ? 'Preview coupons only. Nothing is redeemed.' : 'Coupons are not connected yet.'}
+            {bill.savings > 0 ? (
+              <View style={styles.savings} accessibilityRole="summary">
+                <AppIcon name="tag" color={colors.primaryInk} size={16} />
+                <Text style={styles.savingsText}>
+                  You’re saving {formatRupee(bill.savings)} on this basket
                 </Text>
               </View>
-              <AppIcon name="chevron" color={colors.textSecondary} size={18} />
-            </Pressable>
+            ) : null}
+
+            <View style={styles.slotWrap}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: slot === 'now' }}
+                onPress={() => setSlot('now')}
+                style={[styles.slot, slot === 'now' && styles.slotOn]}>
+                <AppIcon name="bolt" color={slot === 'now' ? colors.ink : colors.textSecondary} size={15} />
+                <Text style={[styles.slotLabel, slot === 'now' && styles.slotLabelOn]}>Now · 15 mins</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: slot === 'later' }}
+                onPress={() => setSlot('later')}
+                style={[styles.slot, slot === 'later' && styles.slotOn]}>
+                <AppIcon name="clock" color={slot === 'later' ? colors.ink : colors.textSecondary} size={15} />
+                <Text style={[styles.slotLabel, slot === 'later' && styles.slotLabelOn]}>Later · 2 hrs</Text>
+              </Pressable>
+            </View>
 
             <View style={styles.card}>
-              <View style={styles.sectionHead}>
-                <SoftIcon name="basket" size={26} />
-                <View style={styles.sectionCopy}>
-                  <Text style={styles.cardTitle}>Review Items</Text>
-                  <Text style={styles.cardSub}>
-                    {bill.itemCount} {bill.itemCount === 1 ? 'item' : 'items'}
-                    {outOfStockKnown.length + missing.length > 0
-                      ? ` · ${outOfStockKnown.length + missing.length} unavailable`
-                      : ''}
-                  </Text>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Save cart"
-                  hitSlop={8}
-                  onPress={openSaveCart}
-                  style={({ pressed }) => [styles.clearCartBtn, pressed && styles.pressed]}>
-                  <Text style={styles.saveCartLabel}>Save</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Clear cart"
-                  hitSlop={8}
-                  onPress={confirmClearCart}
-                  style={({ pressed }) => [styles.clearCartBtn, pressed && styles.pressed]}>
-                  <Text style={styles.clearCartLabel}>Clear</Text>
-                </Pressable>
-              </View>
-              {saveOpen ? (
-                <View style={styles.saveRow}>
-                  <TextInput
-                    value={saveName}
-                    onChangeText={setSaveName}
-                    placeholder="Cart name"
-                    placeholderTextColor={colors.textSecondary}
-                    style={styles.saveInput}
-                    maxLength={60}
-                    accessibilityLabel="Saved cart name"
-                    autoFocus
-                  />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Confirm save cart"
-                    onPress={commitSaveCart}
-                    style={({ pressed }) => [styles.saveConfirm, pressed && styles.pressed]}>
-                    <Text style={styles.saveConfirmLabel}>OK</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Cancel save cart"
-                    onPress={() => setSaveOpen(false)}>
-                    <Text style={styles.clearCartLabel}>Cancel</Text>
+              <Text style={styles.cardTitle}>Coupons</Text>
+              {coupon ? (
+                <View style={styles.offerRow}>
+                  <View style={styles.offerIconApplied}>
+                    <AppIcon name="check" color={colors.ink} size={14} />
+                  </View>
+                  <View style={styles.offerCopy}>
+                    <Text style={styles.offerTitle}>{coupon.code} applied</Text>
+                    <Text style={styles.offerSub}>
+                      {couponOff > 0 ? `${formatRupee(couponOff)} saved` : coupon.title}
+                    </Text>
+                  </View>
+                  <Pressable accessibilityRole="button" onPress={removeOffer} hitSlop={8}>
+                    <Text style={styles.offerRemove}>Remove</Text>
                   </Pressable>
                 </View>
               ) : (
                 <Pressable
-                  accessibilityRole="link"
-                  accessibilityLabel="Open saved carts"
-                  onPress={() => router.push(profileRoutes.savedCarts)}
-                  style={styles.savedLink}>
-                  <Text style={styles.savedLinkLabel}>View saved carts</Text>
+                  accessibilityRole="button"
+                  onPress={() => router.push('/coupons')}
+                  style={({ pressed }) => [styles.offerRow, pressed && styles.pressed]}>
+                  <View style={styles.offerIconTicket}>
+                    <AppIcon name="ticket" color={colors.primaryInk} size={16} />
+                  </View>
+                  <View style={styles.offerCopy}>
+                    <Text style={styles.offerTitle}>Apply coupon</Text>
+                    <Text style={styles.offerSub}>
+                      {UI_PREVIEW_MODE ? 'Preview offers on this device' : 'View available promocodes'}
+                    </Text>
+                  </View>
+                  <AppIcon name="chevron" color={colors.textSecondary} size={16} />
                 </Pressable>
               )}
-              {inStockKnown.map((line) => (
-                <View key={line.id} style={styles.item}>
-                  <CatalogImage
-                    source={line.product.image}
-                    style={styles.itemImage}
-                    label={line.product.name}
-                    identityKey={line.product.id}
-                  />
-                  <View style={styles.itemBody}>
-                    <View style={styles.itemTop}>
-                      <Text numberOfLines={2} style={styles.itemName}>
-                        {line.product.name}
-                      </Text>
-                      <Text style={styles.itemPrice}>{formatRupee(line.product.price * line.quantity)}</Text>
-                    </View>
-                    <Text style={styles.itemUnit}>{line.product.unit}</Text>
-                    <View style={styles.stepper}>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Decrease ${line.product.name}`}
-                        hitSlop={10}
-                        onPress={() => setQuantity(line.id, line.quantity - 1)}
-                        style={styles.stepButton}>
-                        <AppIcon name="minus" color={colors.text} size={18} />
-                      </Pressable>
-                      <Text style={styles.stepCount}>{line.quantity}</Text>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Increase ${line.product.name}`}
-                        hitSlop={10}
-                        onPress={() => setQuantity(line.id, line.quantity + 1)}
-                        style={styles.stepButton}>
-                        <AppIcon name="plus" color={colors.text} size={18} />
-                      </Pressable>
-                    </View>
+              {offerSuggestions.map((row) => (
+                <View key={row.id} style={styles.offerRow}>
+                  <View style={styles.offerIconTicket}>
+                    <AppIcon name="tag" color={colors.primaryInk} size={16} />
                   </View>
+                  <View style={styles.offerCopy}>
+                    <Text style={styles.offerExpiry}>{row.expiresAtLabel}</Text>
+                    <Text style={styles.offerTitle}>{row.title}</Text>
+                    <Text style={styles.offerSub}>{row.detail}</Text>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => applyOffer(row.id)}
+                    style={({ pressed }) => [styles.applyPill, pressed && styles.pressed]}>
+                    <Text style={styles.applyPillLabel}>Apply</Text>
+                  </Pressable>
                 </View>
               ))}
+            </View>
+
+            <View style={styles.card}>
+              <View style={styles.itemsHead}>
+                <Text style={styles.cardTitle}>
+                  {slot === 'now' ? 'Delivery in 15 mins' : 'Scheduled · 2 hrs'}
+                </Text>
+                <Text style={styles.itemsMeta}>
+                  {bill.itemCount} {bill.itemCount === 1 ? 'item' : 'items'}
+                </Text>
+              </View>
+
+              {inStockKnown.map((line) => {
+                const saved = isSaved(line.id);
+                const showMrp = line.product.compareAt != null && line.product.compareAt > line.product.price;
+                return (
+                  <View key={line.id} style={styles.item}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open ${line.product.name}`}
+                      onPress={() =>
+                        router.push({ pathname: '/product/[id]', params: { id: line.product.id } })
+                      }>
+                      <CatalogImage
+                        source={line.product.image}
+                        style={styles.itemImage}
+                        label={line.product.name}
+                        identityKey={line.product.id}
+                      />
+                    </Pressable>
+
+                    <View style={styles.itemBody}>
+                      <View style={styles.itemTop}>
+                        <Text numberOfLines={2} style={styles.itemName}>
+                          {line.product.name}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove ${line.product.name}`}
+                          hitSlop={8}
+                          onPress={() => setQuantity(line.id, 0)}
+                          style={styles.iconBtn}>
+                          <AppIcon name="trash" color={colors.textSecondary} size={17} />
+                        </Pressable>
+                      </View>
+
+                      <Text style={styles.itemUnit}>{line.product.unit || ' '}</Text>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          saved
+                            ? `Remove ${line.product.name} from wishlist`
+                            : `Move ${line.product.name} to wishlist`
+                        }
+                        onPress={() => {
+                          void hapticSelection();
+                          toggleWish(line.id);
+                        }}
+                        style={styles.wishLink}>
+                        <AppIcon
+                          name={saved ? 'heartFill' : 'heart'}
+                          color={saved ? colors.danger : colors.textSecondary}
+                          size={14}
+                        />
+                        <Text style={styles.wishLinkLabel}>{saved ? 'Saved' : 'Move to wishlist'}</Text>
+                      </Pressable>
+
+                      <View style={styles.itemBottom}>
+                        <View style={styles.itemPrices}>
+                          <Text style={styles.itemPrice}>
+                            {formatRupee(line.product.price * line.quantity)}
+                          </Text>
+                          {showMrp ? (
+                            <Text style={styles.itemMrp}>
+                              {formatRupee((line.product.compareAt ?? 0) * line.quantity)}
+                            </Text>
+                          ) : null}
+                        </View>
+
+                        <View style={styles.stepper}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Decrease ${line.product.name}`}
+                            hitSlop={6}
+                            onPress={() => {
+                              void hapticLight();
+                              setQuantity(line.id, line.quantity - 1);
+                            }}
+                            style={({ pressed }) => [styles.step, pressed && styles.pressed]}>
+                            <AppIcon name="minus" color={colors.text} size={14} />
+                          </Pressable>
+                          <Text style={styles.stepCount}>{line.quantity}</Text>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Increase ${line.product.name}`}
+                            hitSlop={6}
+                            onPress={() => {
+                              void hapticLight();
+                              setQuantity(line.id, line.quantity + 1);
+                            }}
+                            style={({ pressed }) => [styles.step, pressed && styles.pressed]}>
+                            <AppIcon name="plus" color={colors.text} size={14} />
+                          </Pressable>
+                        </View>
+                      </View>
+                    </View>
+                  </View>
+                );
+              })}
+
               {outOfStockKnown.map((line) => (
-                <View key={line.id} style={styles.item}>
+                <View key={line.id} style={[styles.item, styles.itemMuted]}>
                   <CatalogImage
                     source={line.product.image}
                     style={styles.itemImage}
@@ -312,181 +401,143 @@ export function ReviewCartScreen() {
                     <Text numberOfLines={2} style={styles.itemName}>
                       {line.product.name}
                     </Text>
-                    <Text style={styles.cardSub}>Out of stock — not included in the local subtotal.</Text>
-                    <View style={styles.stepper}>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Decrease ${line.product.name}`}
-                        hitSlop={10}
-                        onPress={() => setQuantity(line.id, line.quantity - 1)}
-                        style={styles.stepButton}>
-                        <AppIcon name="minus" color={colors.text} size={18} />
-                      </Pressable>
-                      <Text style={styles.stepCount}>{line.quantity}</Text>
-                      <View style={styles.stepButton} accessibilityElementsHidden>
-                        <AppIcon name="plus" color={colors.border} size={18} />
-                      </View>
-                    </View>
+                    <Text style={styles.offerSub}>Out of stock — not in the subtotal.</Text>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={`Remove out of stock ${line.product.name}`}
                       onPress={() => setQuantity(line.id, 0)}
-                      style={styles.remove}>
-                      <Text style={styles.removeLabel}>Remove</Text>
+                      style={styles.wishLink}>
+                      <Text style={[styles.wishLinkLabel, { color: colors.danger }]}>Remove</Text>
                     </Pressable>
                   </View>
                 </View>
               ))}
+
               {missing.map((line) => (
                 <View key={line.id} style={styles.item}>
                   <View style={styles.missingImage} />
                   <View style={styles.itemBody}>
                     <Text style={styles.itemName}>Item unavailable</Text>
-                    <Text style={styles.cardSub}>This product is not in the catalogue, so it is not included in the total.</Text>
+                    <Text style={styles.offerSub}>Not in the catalogue — not in the total.</Text>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="Remove unavailable item"
                       onPress={() => setQuantity(line.id, 0)}
-                      style={styles.remove}>
-                      <Text style={styles.removeLabel}>Remove</Text>
+                      style={styles.wishLink}>
+                      <Text style={[styles.wishLinkLabel, { color: colors.danger }]}>Remove</Text>
                     </Pressable>
                   </View>
                 </View>
               ))}
-              <Text style={styles.localBillNote}>
-                Local subtotal uses catalogue prices on this device. It is not a server-confirmed payable amount.
-              </Text>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Clear cart"
+                onPress={confirmClearCart}
+                style={styles.clearLink}>
+                <Text style={styles.clearLinkLabel}>Clear cart</Text>
+              </Pressable>
             </View>
 
             <Pressable
               accessibilityRole="checkbox"
               accessibilityState={{ checked: leaveAtDoor }}
-              aria-checked={leaveAtDoor}
-              accessibilityLabel="Leave the order at door or gate"
               onPress={() => setLeaveAtDoor(!leaveAtDoor)}
-              style={[styles.card, styles.door]}>
-              <View style={styles.doorCopy}>
-                <Text style={styles.cardTitle}>Leave the order at door or gate</Text>
-                <Text style={styles.cardSub}>
-                  Opt for no-contact delivery and the delivery partner will leave it at your door or gate.
-                </Text>
+              style={styles.doorRow}>
+              <View style={styles.offerCopy}>
+                <Text style={styles.offerTitle}>Leave at door / gate</Text>
+                <Text style={styles.offerSub}>No-contact delivery preference for this order.</Text>
               </View>
               <View style={[styles.checkbox, leaveAtDoor && styles.checkboxOn]}>
-                {leaveAtDoor ? <AppIcon name="check" color={colors.text} size={14} /> : null}
+                {leaveAtDoor ? <AppIcon name="check" color={colors.ink} size={14} /> : null}
               </View>
             </Pressable>
 
-            <View
-              style={styles.card}
-              onLayout={(event) => {
-                billOffset.current = event.nativeEvent.layout.y;
-              }}>
-              <Text style={styles.cardTitle}>Bill Details</Text>
-              <BillRow label="MRP Total" value={formatRupee(bill.mrpTotal)} />
-              <BillRow
-                label="Delivery Partner Fee"
-                value={formatRupee(bill.deliveryPartnerFee)}
-                hint="Not a confirmed delivery charge."
-              />
-              <BillRow label="Handling Fee" value={formatRupee(bill.handlingFee)} hint="Not a confirmed handling charge." />
-              <View style={styles.subtotal}>
-                <Text style={styles.subtotalLabel}>Subtotal</Text>
-                <Text style={styles.subtotalValue}>{formatRupee(bill.subtotal)}</Text>
-              </View>
-            </View>
-
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>Cancellation policy</Text>
-              <PolicyCard
-                icon="clock"
-                text="Orders cannot be cancelled and are non-refundable once packed for delivery."
-              />
-              <PolicyCard
-                icon="shield"
-                text="In case of unexpected delays or issues, a refund will be provided."
-              />
-              <Text style={styles.policyNote}>Check your order and address details before placing the order.</Text>
-              <Pressable accessibilityRole="link" accessibilityLabel="Read policy" onPress={() => router.push('/terms')}>
-                <Text style={styles.policyLink}>Read policy</Text>
-              </Pressable>
+              <Text style={styles.cardTitle}>Bill details</Text>
+              <BillRow label="MRP total" value={formatRupee(bill.mrpTotal)} />
+              {bill.savings > 0 ? (
+                <BillRow label="Product discount" value={`− ${formatRupee(bill.savings)}`} highlight />
+              ) : null}
+              {couponOff > 0 ? (
+                <BillRow
+                  label={`Coupon (${coupon?.code ?? 'Offer'})`}
+                  value={`− ${formatRupee(couponOff)}`}
+                  highlight
+                />
+              ) : null}
+              <BillRow label="Delivery fee" value="₹0" hint="Not a confirmed delivery charge" />
+              <View style={styles.subtotal}>
+                <Text style={styles.subtotalLabel}>To pay</Text>
+                <Text style={styles.subtotalValue}>{formatRupee(payable)}</Text>
+              </View>
+              <Text style={styles.localNote}>
+                Local subtotal uses catalogue prices on this device — not a server-confirmed payable.
+              </Text>
             </View>
           </ScrollView>
 
-          <View style={styles.footer}>
-            <View style={styles.footerTop}>
-              <Text style={styles.footerSubtotal}>Subtotal: {formatRupee(payable)}</Text>
-              <Pressable accessibilityRole="button" accessibilityLabel="View bill and savings" onPress={showBill}>
-                <Text style={styles.footerLink}>VIEW BILL & SAVINGS</Text>
-              </Pressable>
-            </View>
+          <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 10) }]}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`${addressLabel}. ${address}`}
+              accessibilityLabel={`${addressShort}. Change address`}
               onPress={openLocation}
-              style={styles.addressRow}>
-              <View style={styles.addressCopy}>
-                <Text style={styles.addressTitle}>{addressLabel}</Text>
-                <Text numberOfLines={1} style={styles.addressLine}>
-                  {address}
+              style={styles.footerAddress}>
+              <View style={styles.footerAddressIcon}>
+                <AppIcon name="homeFocused" color={colors.ink} size={16} />
+              </View>
+              <View style={styles.footerAddressCopy}>
+                <Text style={styles.footerAddressTitle}>
+                  {hasComplete && confirmed?.label ? `Deliver to ${confirmed.label}` : 'Delivery address'}
+                </Text>
+                <Text numberOfLines={1} style={styles.footerAddressLine}>
+                  {fullAddress}
                 </Text>
               </View>
-              <View style={styles.homeBadge}>
-                <AppIcon name="homeFocused" color={colors.text} size={16} />
-              </View>
+              <Text style={styles.footerAddressChange}>Change</Text>
             </Pressable>
+
             {inStockKnown.length === 0 ? (
               <View style={styles.unavailableBlock}>
-                <Text style={styles.unavailableTitle}>No available items</Text>
-                <Text style={styles.unavailableBody}>
-                  Remove out-of-stock or unavailable products, or add in-stock items before continuing.
-                </Text>
+                <Text style={styles.emptyTitle}>No available items</Text>
+                <Text style={styles.emptyCopy}>Remove unavailable products or add in-stock items.</Text>
               </View>
             ) : (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={confirmed ? 'Continue to checkout' : 'Select delivery option'}
-                onPress={() => {
-                  if (confirmed) {
-                    // Explicit CART_CHECKOUT — drop any leftover Buy Now session.
-                    clearBuyNow();
-                    router.push({
-                      pathname: '/checkout',
-                      params: { checkoutMode: 'CART_CHECKOUT' },
-                    });
-                    return;
-                  }
-                  openLocation();
-                }}
-                style={({ pressed }) => [styles.deliveryButton, pressed && styles.pressed]}>
-                <Text style={styles.deliveryLabel}>
-                  {confirmed ? 'CONTINUE TO CHECKOUT' : 'SELECT DELIVERY OPTION'}
-                </Text>
+                accessibilityLabel={confirmed ? 'Continue to checkout' : 'Add address'}
+                onPress={continueCheckout}
+                style={({ pressed }) => [styles.cta, pressed && styles.pressed]}>
+                <View>
+                  <Text style={styles.ctaPay}>{formatRupee(payable)}</Text>
+                  <Text style={styles.ctaHint}>TOTAL</Text>
+                </View>
+                <Text style={styles.ctaLabel}>{confirmed ? 'Continue' : 'Add address'}</Text>
+                <AppIcon name="chevron" color={colors.ink} size={18} />
               </Pressable>
             )}
           </View>
         </>
       )}
-      <SideMenu visible={menuOpen} onClose={() => setMenuOpen(false)} />
     </View>
   );
 }
 
-function BillRow({ label, value, hint }: { label: string; value: string; hint?: string }) {
+function BillRow({
+  label,
+  value,
+  highlight,
+  hint,
+}: {
+  label: string;
+  value: string;
+  highlight?: boolean;
+  hint?: string;
+}) {
   return (
-    <View style={styles.billRow} accessibilityLabel={hint ? `${label} ${value}. ${hint}` : `${label} ${value}`}>
+    <View
+      style={styles.billRow}
+      accessibilityLabel={hint ? `${label} ${value}. ${hint}` : `${label} ${value}`}>
       <Text style={styles.billLabel}>{label}</Text>
-      <Text style={styles.billValue}>{value}</Text>
-    </View>
-  );
-}
-
-function PolicyCard({ icon, text }: { icon: 'clock' | 'shield'; text: string }) {
-  return (
-    <View style={styles.policy}>
-      <View style={styles.policyIcon}>
-        <AppIcon name={icon} color={colors.primaryInk} size={16} />
-      </View>
-      <Text style={styles.policyText}>{text}</Text>
+      <Text style={[styles.billValue, highlight && styles.billHighlight]}>{value}</Text>
     </View>
   );
 }
@@ -497,30 +548,25 @@ const styles = StyleSheet.create({
     backgroundColor: colors.warmBackground,
   },
   header: {
-    backgroundColor: colors.brightYellow,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingBottom: 12,
-    gap: 4,
+    paddingHorizontal: 4,
+    paddingBottom: 10,
+    backgroundColor: colors.white,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.borderSubtle,
+    gap: 2,
   },
   headerIcon: {
-    width: 44,
-    height: 44,
+    width: 42,
+    height: 42,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  headerAction: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.iconSurface,
   },
   headerCopy: {
     flex: 1,
     minWidth: 0,
+    paddingHorizontal: 4,
   },
   headerTitle: {
     fontFamily: fonts.bold,
@@ -528,60 +574,84 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     color: colors.text,
   },
+  addressChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
+  },
   headerSubtitle: {
-    fontFamily: fonts.regular,
+    flexShrink: 1,
+    fontFamily: fonts.medium,
     fontSize: 12,
     lineHeight: 16,
-    color: colors.text,
+    color: colors.textSecondary,
   },
   scroll: {
     flex: 1,
   },
   content: {
-    paddingBottom: 16,
-    gap: 10,
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 20,
+    gap: 12,
   },
   savings: {
+    minHeight: 40,
+    borderRadius: 12,
     backgroundColor: colors.softYellow,
-    minHeight: 36,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderWarm,
+    paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: 8,
   },
-  savingsLeft: {
+  savingsText: {
     flex: 1,
     fontFamily: fonts.semibold,
     fontSize: 13,
     lineHeight: 18,
     color: colors.primaryInk,
   },
-  savingsRight: {
-    flexShrink: 1,
-    fontFamily: fonts.bold,
-    fontSize: 11,
-    lineHeight: 14,
-    color: colors.primaryInk,
-    textAlign: 'right',
-  },
-  card: {
-    marginHorizontal: 12,
-    backgroundColor: colors.white,
-    borderRadius: 16,
-    padding: 14,
+  slotWrap: {
+    flexDirection: 'row',
     gap: 8,
+    padding: 5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.white,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
   },
-  coupon: {
+  slot: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: radii.pill,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    justifyContent: 'center',
+    gap: 6,
   },
-  couponCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
+  slotOn: {
+    backgroundColor: colors.primary,
+  },
+  slotLabel: {
+    fontFamily: fonts.semibold,
+    fontSize: 13,
+    lineHeight: 16,
+    color: colors.textSecondary,
+  },
+  slotLabelOn: {
+    color: colors.ink,
+  },
+  card: {
+    backgroundColor: colors.white,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    padding: 14,
+    gap: 10,
+    ...shadow.soft,
   },
   cardTitle: {
     fontFamily: fonts.bold,
@@ -589,109 +659,113 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     color: colors.text,
   },
-  cardSub: {
-    fontFamily: fonts.regular,
+  itemsHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  itemsMeta: {
+    fontFamily: fonts.medium,
     fontSize: 12,
     lineHeight: 16,
     color: colors.textSecondary,
   },
-  clearCartBtn: {
-    minHeight: 36,
-    paddingHorizontal: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  clearCartLabel: {
-    fontFamily: fonts.medium,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.danger,
-  },
-  saveCartLabel: {
-    fontFamily: fonts.medium,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.primaryInk,
-  },
-  saveRow: {
+  offerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginTop: 8,
+    gap: 10,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.borderSubtle,
   },
-  saveInput: {
-    flex: 1,
-    minHeight: 40,
-    borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    paddingHorizontal: 10,
-    fontFamily: fonts.regular,
-    fontSize: 14,
-    color: colors.text,
-    backgroundColor: colors.softBackground,
-  },
-  saveConfirm: {
-    minHeight: 40,
-    paddingHorizontal: 12,
-    borderRadius: 8,
+  offerIconApplied: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  saveConfirmLabel: {
+  offerIconTicket: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: colors.softYellow,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  offerCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 1,
+  },
+  offerExpiry: {
     fontFamily: fonts.semibold,
-    fontSize: 13,
-    color: colors.primaryInk,
+    fontSize: 10,
+    lineHeight: 13,
+    color: colors.warning,
   },
-  savedLink: {
-    marginTop: 8,
-    alignSelf: 'flex-start',
+  offerTitle: {
+    fontFamily: fonts.semibold,
+    fontSize: 14,
+    lineHeight: 18,
+    color: colors.text,
   },
-  savedLinkLabel: {
-    fontFamily: fonts.medium,
-    fontSize: 12,
-    color: colors.textSecondary,
-  },
-  localBillNote: {
-    marginTop: 8,
+  offerSub: {
     fontFamily: fonts.regular,
     fontSize: 12,
     lineHeight: 16,
     color: colors.textSecondary,
   },
-  sectionHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+  offerRemove: {
+    fontFamily: fonts.semibold,
+    fontSize: 13,
+    lineHeight: 16,
+    color: colors.primaryInk,
   },
-  sectionCopy: {
-    flex: 1,
-    gap: 1,
+  applyPill: {
+    minHeight: 32,
+    paddingHorizontal: 12,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.primaryDark,
+    backgroundColor: colors.cream,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  applyPillLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 12,
+    lineHeight: 15,
+    color: colors.primaryInk,
   },
   item: {
     flexDirection: 'row',
-    gap: 10,
-    paddingTop: 10,
+    gap: 12,
+    paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
+    borderTopColor: colors.borderSubtle,
+  },
+  itemMuted: {
+    opacity: 0.88,
   },
   itemImage: {
-    width: 64,
-    height: 64,
-    borderRadius: 10,
-    backgroundColor: colors.softBackground,
+    width: 72,
+    height: 72,
+    borderRadius: radii.sm,
+    backgroundColor: colors.surfaceMuted,
   },
   missingImage: {
-    width: 64,
-    height: 64,
-    borderRadius: 10,
-    backgroundColor: colors.softBackground,
+    width: 72,
+    height: 72,
+    borderRadius: radii.sm,
+    backgroundColor: colors.surfaceMuted,
   },
   itemBody: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 3,
   },
   itemTop: {
     flexDirection: 'row',
@@ -705,11 +779,11 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     color: colors.text,
   },
-  itemPrice: {
-    fontFamily: fonts.bold,
-    fontSize: 14,
-    lineHeight: 18,
-    color: colors.text,
+  iconBtn: {
+    width: 30,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   itemUnit: {
     fontFamily: fonts.regular,
@@ -717,52 +791,93 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     color: colors.textSecondary,
   },
-  stepper: {
+  wishLink: {
     alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 2,
+  },
+  wishLinkLabel: {
+    fontFamily: fonts.medium,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.textSecondary,
+  },
+  itemBottom: {
     marginTop: 6,
-    minWidth: 92,
-    height: 30,
-    borderRadius: 15,
-    borderWidth: 1,
-    borderColor: colors.border,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 4,
+    gap: 8,
   },
-  stepButton: {
-    width: 24,
-    height: 24,
+  itemPrices: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 6,
+    flexShrink: 1,
+  },
+  itemPrice: {
+    fontFamily: fonts.bold,
+    fontSize: 15,
+    lineHeight: 18,
+    color: colors.text,
+  },
+  itemMrp: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 15,
+    color: colors.textSecondary,
+    textDecorationLine: 'line-through',
+  },
+  /** Matches ProductCard ADD stepper (yellow fill). */
+  stepper: {
+    minWidth: 92,
+    height: 34,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.primaryDark,
+    backgroundColor: colors.primary,
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    overflow: 'hidden',
+  },
+  step: {
+    flex: 1,
+    minWidth: 28,
     alignItems: 'center',
     justifyContent: 'center',
   },
   stepCount: {
-    minWidth: 16,
+    minWidth: 22,
     textAlign: 'center',
-    fontFamily: fonts.semibold,
+    alignSelf: 'center',
+    fontFamily: fonts.bold,
     fontSize: 13,
     lineHeight: 16,
     color: colors.text,
+    includeFontPadding: false,
   },
-  remove: {
+  clearLink: {
     alignSelf: 'flex-start',
-    marginTop: 6,
+    paddingTop: 4,
   },
-  removeLabel: {
-    fontFamily: fonts.semibold,
+  clearLinkLabel: {
+    fontFamily: fonts.medium,
     fontSize: 13,
     lineHeight: 16,
     color: colors.danger,
   },
-  door: {
+  doorRow: {
+    backgroundColor: colors.white,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    padding: 14,
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     gap: 12,
-  },
-  doorCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 4,
+    ...shadow.soft,
   },
   checkbox: {
     width: 22,
@@ -782,20 +897,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
-    minHeight: 28,
+    minHeight: 26,
   },
   billLabel: {
     fontFamily: fonts.regular,
-    fontSize: 14,
+    fontSize: 13,
     lineHeight: 18,
     color: colors.textSecondary,
   },
   billValue: {
     fontFamily: fonts.medium,
-    fontSize: 14,
+    fontSize: 13,
     lineHeight: 18,
     color: colors.text,
+  },
+  billHighlight: {
+    color: colors.primaryInk,
+    fontFamily: fonts.semibold,
   },
   subtotal: {
     marginTop: 4,
@@ -809,7 +927,7 @@ const styles = StyleSheet.create({
   },
   subtotalLabel: {
     fontFamily: fonts.bold,
-    fontSize: 16,
+    fontSize: 15,
     lineHeight: 20,
     color: colors.text,
   },
@@ -819,141 +937,91 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     color: colors.text,
   },
-  policy: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    backgroundColor: colors.softBackground,
-    borderRadius: 12,
-    padding: 12,
-  },
-  policyIcon: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: colors.iconBadge,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  policyText: {
-    flex: 1,
+  localNote: {
     fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.text,
-  },
-  policyNote: {
-    fontFamily: fonts.regular,
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 11,
+    lineHeight: 15,
     color: colors.textSecondary,
-  },
-  policyLink: {
-    fontFamily: fonts.semibold,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.primaryInk,
   },
   footer: {
     backgroundColor: colors.white,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    paddingHorizontal: 14,
+    borderTopColor: colors.borderSubtle,
+    paddingHorizontal: 12,
     paddingTop: 10,
-    paddingBottom: 10,
-    gap: 10,
+    gap: space.sm,
+    ...shadow.soft,
   },
-  footerTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  footerSubtotal: {
-    fontFamily: fonts.semibold,
-    fontSize: 14,
-    lineHeight: 18,
-    color: colors.text,
-  },
-  footerLink: {
-    fontFamily: fonts.bold,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.primaryInk,
-  },
-  addressRow: {
+  footerAddress: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    paddingVertical: 2,
   },
-  addressCopy: {
+  footerAddressIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  footerAddressCopy: {
     flex: 1,
     minWidth: 0,
   },
-  addressTitle: {
+  footerAddressTitle: {
     fontFamily: fonts.bold,
     fontSize: 13,
     lineHeight: 16,
     color: colors.text,
   },
-  addressLine: {
+  footerAddressLine: {
     fontFamily: fonts.regular,
     fontSize: 12,
     lineHeight: 16,
     color: colors.textSecondary,
   },
-  homeBadge: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+  footerAddressChange: {
+    fontFamily: fonts.semibold,
+    fontSize: 13,
+    lineHeight: 16,
+    color: colors.primaryInk,
+  },
+  cta: {
+    minHeight: 52,
+    borderRadius: 14,
     backgroundColor: colors.primary,
+    borderWidth: 1,
+    borderColor: colors.primaryDark,
+    paddingHorizontal: 16,
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-  },
-  deliveryButton: {
-    minHeight: 48,
-    borderRadius: 10,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  deliveryLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 14,
-    lineHeight: 18,
-    color: colors.text,
-    letterSpacing: 0.3,
-  },
-  unavailableBlock: {
     gap: 10,
   },
-  unavailableTitle: {
+  ctaPay: {
     fontFamily: fonts.bold,
-    fontSize: 14,
+    fontSize: 16,
+    lineHeight: 20,
+    color: colors.ink,
+  },
+  ctaHint: {
+    fontFamily: fonts.medium,
+    fontSize: 10,
+    lineHeight: 12,
+    color: colors.textOnPrimaryMuted,
+    letterSpacing: 0.4,
+  },
+  ctaLabel: {
+    marginLeft: 'auto',
+    fontFamily: fonts.bold,
+    fontSize: 15,
     lineHeight: 18,
-    color: colors.text,
+    color: colors.ink,
   },
-  unavailableBody: {
-    fontFamily: fonts.regular,
-    fontSize: 12,
-    lineHeight: 17,
-    color: colors.textSecondary,
-  },
-  secondaryDeliveryButton: {
-    minHeight: 44,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  secondaryDeliveryLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 13,
-    lineHeight: 17,
-    color: colors.text,
-    letterSpacing: 0.2,
+  unavailableBlock: {
+    gap: 6,
+    paddingVertical: 4,
   },
   empty: {
     flex: 1,
@@ -968,6 +1036,7 @@ const styles = StyleSheet.create({
     fontSize: 20,
     lineHeight: 26,
     color: colors.text,
+    textAlign: 'center',
   },
   emptyCopy: {
     fontFamily: fonts.regular,
@@ -980,8 +1049,10 @@ const styles = StyleSheet.create({
     marginTop: 8,
     minHeight: 44,
     paddingHorizontal: 18,
-    borderRadius: 10,
+    borderRadius: 12,
     backgroundColor: colors.primary,
+    borderWidth: 1,
+    borderColor: colors.primaryDark,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -989,9 +1060,9 @@ const styles = StyleSheet.create({
     fontFamily: fonts.bold,
     fontSize: 14,
     lineHeight: 18,
-    color: colors.text,
+    color: colors.ink,
   },
   pressed: {
-    opacity: 0.75,
+    opacity: 0.78,
   },
 });

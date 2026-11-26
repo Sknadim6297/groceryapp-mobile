@@ -6,8 +6,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
+import { LIVE_CASHFREE_CHECKOUT_BLOCKED, LIVE_PAYMENT_BLOCKED_MESSAGE } from '@/constants/cashfree';
+import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
+import {
+  isCashfreeNativeCheckoutAvailable,
+  startCashfreeNativeCheckout,
+  unbindCashfreeCheckoutCallbacks,
+} from '@/services/cashfreeCheckout';
 import { canUseDevelopmentHome } from '@/services/devOtp';
 import { loadPendingPayment } from '@/services/pendingPaymentStore';
 import { formatRupee } from '@/utils/cartBill';
@@ -58,6 +65,10 @@ export function PaymentFailureScreen() {
     if (retrying) {
       return;
     }
+    if (LIVE_CASHFREE_CHECKOUT_BLOCKED) {
+      setError(LIVE_PAYMENT_BLOCKED_MESSAGE);
+      return;
+    }
     setRetrying(true);
     setError(null);
     try {
@@ -70,6 +81,30 @@ export function PaymentFailureScreen() {
         setError('This payment session expired. Change method or return to checkout to create a new payment.');
         return;
       }
+      const goVerify = (verifiedOrderId: string) => {
+        unbindCashfreeCheckoutCallbacks();
+        router.replace({
+          pathname: '/payment-pending',
+          params: {
+            orderId: verifiedOrderId || pending.orderId,
+            amount: String(pending.amount),
+            currency: pending.currency,
+            auto: '1',
+          },
+        });
+      };
+
+      // Native Cashfree SDK first; callbacks only send the customer to server verification.
+      if (isCashfreeNativeCheckoutAvailable()) {
+        const started = startCashfreeNativeCheckout(
+          { paymentSessionId: pending.paymentSessionId, orderId: pending.orderId },
+          { onVerify: goVerify, onError: (_message, failedOrderId) => goVerify(failedOrderId) },
+        );
+        if (started.ok) {
+          return;
+        }
+      }
+
       router.push({
         pathname: '/payment-checkout',
         params: {
@@ -135,16 +170,23 @@ export function PaymentFailureScreen() {
         ) : null}
 
         <PrimaryButton
-          label="Retry Payment"
+          label={LIVE_CASHFREE_CHECKOUT_BLOCKED ? 'Payments Temporarily Disabled' : 'Retry Payment'}
+          disabled={LIVE_CASHFREE_CHECKOUT_BLOCKED}
           loading={retrying}
           showArrow={false}
           onPress={() => void retryPayment()}
         />
         <Pressable
           accessibilityRole="button"
-          onPress={() => router.replace({ pathname: '/payment', params: { method: 'cod' } })}
+          onPress={() =>
+            router.replace(
+              UI_PREVIEW_MODE ? { pathname: '/payment', params: { method: 'cod' } } : '/payment',
+            )
+          }
           style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}>
-          <Text style={styles.secondaryLabel}>Change Payment Method</Text>
+          <Text style={styles.secondaryLabel}>
+            {UI_PREVIEW_MODE ? 'Change Payment Method' : 'Back to Payment'}
+          </Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"

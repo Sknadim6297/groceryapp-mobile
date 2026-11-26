@@ -8,6 +8,8 @@ import type { DemoCheckoutBill } from '@/utils/demoCheckoutBill';
 type PaymentOrderSummaryProps = {
   addressLabel: string;
   addressLine: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
   itemCount: number;
   bill: DemoCheckoutBill;
   expanded: boolean;
@@ -18,15 +20,22 @@ type PaymentOrderSummaryProps = {
 export function PaymentOrderSummary({
   addressLabel,
   addressLine,
+  customerName,
+  customerPhone,
   itemCount,
   bill,
   expanded,
   onToggleExpand,
   onChangeAddress,
 }: PaymentOrderSummaryProps) {
+  const shortLabel = addressLabel.replace(/^Delivery to\s+/i, '').trim() || 'Home';
+
   return (
     <View style={styles.card}>
       <View style={styles.head}>
+        <View style={styles.sectionIcon}>
+          <AppIcon name="history" color={colors.primaryInk} size={18} />
+        </View>
         <View style={styles.headCopy}>
           <Text style={styles.title}>Order summary</Text>
           <Text style={styles.sub}>
@@ -46,24 +55,35 @@ export function PaymentOrderSummary({
       </View>
 
       <View style={styles.addressBlock}>
-        <View style={styles.addressIcon}>
-          <AppIcon name="stores" color={colors.primaryInk} size={16} />
+        <View style={styles.labelRow}>
+          <View style={styles.labelBadge}>
+            <AppIcon
+              name={shortLabel.toLowerCase() === 'work' ? 'briefcase' : 'homeFocused'}
+              color={colors.text}
+              size={14}
+            />
+            <Text style={styles.labelBadgeText}>{shortLabel}</Text>
+          </View>
+          {onChangeAddress ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Change address"
+              hitSlop={8}
+              onPress={onChangeAddress}
+              style={({ pressed }) => [styles.changeChip, pressed && styles.pressed]}>
+              <Text style={styles.changeLabel}>{addressLine ? 'Change' : 'Add'}</Text>
+            </Pressable>
+          ) : null}
         </View>
-        <View style={styles.addressCopy}>
-          <Text style={styles.addressTitle}>{addressLabel}</Text>
-          <Text style={styles.addressLine} numberOfLines={expanded ? 4 : 2}>
-            {addressLine ?? 'Add a complete delivery address to place this order.'}
-          </Text>
-        </View>
-        {onChangeAddress ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Change address"
-            hitSlop={8}
-            onPress={onChangeAddress}
-            style={({ pressed }) => [styles.change, pressed && styles.pressed]}>
-            <Text style={styles.changeLabel}>Change</Text>
-          </Pressable>
+        {customerName ? <Text style={styles.customerName}>{customerName}</Text> : null}
+        <Text style={styles.addressLine} numberOfLines={expanded ? 5 : 2}>
+          {addressLine ?? 'Add a complete delivery address to place this order.'}
+        </Text>
+        {customerPhone ? (
+          <View style={styles.phoneRow}>
+            <AppIcon name="phone" color={colors.textSecondary} size={14} />
+            <Text style={styles.phoneText}>{customerPhone}</Text>
+          </View>
         ) : null}
       </View>
 
@@ -71,12 +91,12 @@ export function PaymentOrderSummary({
         <View style={styles.bill}>
           <BillRow label="Item total" value={formatRupee(bill.itemTotal)} />
           {bill.savings > 0 ? (
-            <BillRow label="Product discount" value={`-${formatRupee(bill.savings)}`} emphasize />
+            <BillRow label="Product discount" value={`−${formatRupee(bill.savings)}`} emphasize />
           ) : null}
           <BillRow label="Delivery fee" value={formatRupee(bill.deliveryFee)} />
           {bill.handlingFee > 0 ? <BillRow label="Handling fee" value={formatRupee(bill.handlingFee)} /> : null}
           {bill.discount > 0 ? (
-            <BillRow label="Coupon discount" value={`-${formatRupee(bill.discount)}`} emphasize />
+            <BillRow label="Coupon discount" value={`−${formatRupee(bill.discount)}`} emphasize />
           ) : null}
           <View style={styles.grand}>
             <Text style={styles.grandLabel}>Payable</Text>
@@ -118,10 +138,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
+  sectionIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.iconBadge,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   headCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 1,
   },
   title: {
     fontFamily: fonts.bold,
@@ -140,48 +168,47 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 2,
     minHeight: 32,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     borderRadius: radii.pill,
     backgroundColor: colors.softYellow,
   },
   expandLabel: {
     fontFamily: fonts.semibold,
-    fontSize: 12,
+    fontSize: 13,
     color: colors.primaryInk,
   },
   addressBlock: {
+    gap: 6,
+  },
+  labelRow: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-  },
-  addressIcon: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: colors.iconBadge,
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
   },
-  addressCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
+  labelBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.primary,
   },
-  addressTitle: {
-    fontFamily: fonts.semibold,
-    fontSize: 13,
-    lineHeight: 16,
+  labelBadgeText: {
+    fontFamily: fonts.bold,
+    fontSize: 11,
+    lineHeight: 14,
     color: colors.text,
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
   },
-  addressLine: {
-    fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.textSecondary,
-  },
-  change: {
+  changeChip: {
     minHeight: 32,
-    paddingHorizontal: 8,
+    paddingHorizontal: 12,
+    borderRadius: radii.pill,
+    backgroundColor: colors.softYellow,
+    alignItems: 'center',
     justifyContent: 'center',
   },
   changeLabel: {
@@ -189,9 +216,32 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.primaryInk,
   },
+  customerName: {
+    fontFamily: fonts.semibold,
+    fontSize: 15,
+    lineHeight: 20,
+    color: colors.text,
+  },
+  addressLine: {
+    fontFamily: fonts.regular,
+    fontSize: 14,
+    lineHeight: 20,
+    color: colors.text,
+  },
+  phoneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  phoneText: {
+    fontFamily: fonts.medium,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.textSecondary,
+  },
   bill: {
     gap: 8,
-    paddingTop: 4,
+    paddingTop: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
   },
@@ -203,13 +253,13 @@ const styles = StyleSheet.create({
   },
   billLabel: {
     fontFamily: fonts.regular,
-    fontSize: 13,
+    fontSize: 14,
     lineHeight: 18,
     color: colors.textSecondary,
   },
   billValue: {
     fontFamily: fonts.medium,
-    fontSize: 13,
+    fontSize: 14,
     lineHeight: 18,
     color: colors.text,
   },
@@ -220,7 +270,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
     borderRadius: radii.sm,
     backgroundColor: colors.cream,
-    minHeight: 44,
+    minHeight: 48,
     paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
@@ -228,12 +278,12 @@ const styles = StyleSheet.create({
   },
   grandLabel: {
     fontFamily: fonts.bold,
-    fontSize: 15,
+    fontSize: 16,
     color: colors.text,
   },
   grandValue: {
     fontFamily: fonts.bold,
-    fontSize: 15,
+    fontSize: 16,
     color: colors.text,
   },
   pressed: {

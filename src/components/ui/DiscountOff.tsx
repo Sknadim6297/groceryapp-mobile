@@ -6,21 +6,22 @@ type DiscountOffProps = {
   label: string;
   /** Sit in the text column instead of over the photo. */
   inline?: boolean;
-  /** `deal` = blue ribbon (listing cards). Default green for product detail. */
+  /** `deal` = warm muted Mayapur gold ribbon (listing cards). `success` = crisp dark/gold badge. */
   tone?: 'success' | 'deal';
 };
 
-/** “9% OFF” badge — overlay on photo or inline in the text column. */
-export function DiscountOff({ label, inline = false, tone = 'success' }: DiscountOffProps) {
+/** Discount badge — refined Mayapur muted gold or crisp charcoal highlight. */
+export function DiscountOff({ label, inline = false, tone = 'deal' }: DiscountOffProps) {
+  const isDeal = tone === 'deal';
   return (
     <View
       pointerEvents="none"
       style={[
         styles.badge,
-        tone === 'deal' ? styles.deal : styles.success,
+        isDeal ? styles.deal : styles.success,
         inline ? styles.inline : styles.overlay,
       ]}>
-      <Text numberOfLines={1} style={styles.label}>
+      <Text numberOfLines={1} style={[styles.label, isDeal ? styles.dealLabel : styles.successLabel]}>
         {label}
       </Text>
     </View>
@@ -31,25 +32,23 @@ const styles = StyleSheet.create({
   badge: {
     alignSelf: 'flex-start',
     maxWidth: '100%',
-    borderRadius: 4,
-    paddingHorizontal: 6,
+    borderRadius: 6,
+    paddingHorizontal: 7,
     paddingVertical: 3,
   },
   success: {
-    backgroundColor: colors.success,
+    backgroundColor: colors.ink,
   },
   deal: {
-    backgroundColor: '#2563EB',
+    backgroundColor: colors.softYellow,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderWarm,
   },
   overlay: {
     position: 'absolute',
-    top: 0,
-    left: 0,
+    top: 6,
+    left: 6,
     zIndex: 2,
-    borderTopLeftRadius: 0,
-    borderBottomLeftRadius: 0,
-    borderTopRightRadius: 0,
-    borderBottomRightRadius: 8,
   },
   inline: {
     marginBottom: 2,
@@ -58,6 +57,12 @@ const styles = StyleSheet.create({
     fontFamily: fonts.bold,
     fontSize: 10,
     lineHeight: 12,
-    color: colors.white,
+    letterSpacing: 0.2,
+  },
+  dealLabel: {
+    color: colors.primaryInk,
+  },
+  successLabel: {
+    color: colors.brightYellow,
   },
 });

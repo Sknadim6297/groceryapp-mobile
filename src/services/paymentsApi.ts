@@ -1,12 +1,22 @@
 import { PAYMENT_API } from '@/constants/api';
+import {
+  isLiveCashfreeCheckoutBlocked,
+  LIVE_PAYMENT_BLOCKED_MESSAGE,
+} from '@/constants/cashfree';
 import { getJson, postJson } from '@/services/api/http';
 import { safeServerMessage } from '@/services/api/interpretCustomerResponse';
 import type {
+  CashfreeCartItemModel,
+  CashfreeDeliveryAddressModel,
   CashfreePaymentCreateRequest,
   CashfreePaymentCreateResult,
   CashfreePaymentVerifyResult,
 } from '@/types/cashfreePayment';
+import type { DeliveryLocation } from '@/types/location';
+import type { DemoCheckoutBill } from '@/utils/demoCheckoutBill';
+import { deliveryCoordinatesOf } from '@/utils/deliveryCoordinates';
 import { mapVerifyOutcome } from '@/utils/paymentStatus';
+import { normalizePostalCode } from '@/utils/savedAddressValidation';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -20,6 +30,15 @@ function firstRecord(body: unknown): Record<string, unknown> | null {
     return asRecord(body[0]);
   }
   return asRecord(body);
+}
+
+function unwrapPayloadRecord(body: unknown): Record<string, unknown> | null {
+  const top = firstRecord(body);
+  if (!top) {
+    return null;
+  }
+  const nested = asRecord(top.Data ?? top.data ?? top.Payment ?? top.payment ?? top.Order ?? top.order);
+  return nested ? { ...nested, ...top } : top;
 }
 
 function textField(...values: unknown[]): string | null {
@@ -49,36 +68,199 @@ function numberField(...values: unknown[]): number | null {
   return null;
 }
 
+function roundCurrency(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.round(value * 100) / 100;
+}
+
 function isSuccessStatus(status: string | null): boolean {
   return Boolean(status && status.trim().toLowerCase() === 'success');
 }
 
+export function buildCashfreeDeliveryAddress(input: {
+  location: DeliveryLocation;
+  receiverName: string;
+  receiverPhone: string;
+  extraInstructions?: string;
+}): CashfreeDeliveryAddressModel {
+  const loc = input.location;
+  const coords = deliveryCoordinatesOf(loc);
+  const houseAndStreet = [loc.houseNumber?.trim(), loc.addressLine1?.trim()]
+    .filter((part, index, list): part is string => {
+      if (!part || part.length === 0) {
+        return false;
+      }
+      if (index === 1 && list[0] && part.toLowerCase().startsWith(list[0].toLowerCase())) {
+        return false;
+      }
+      return true;
+    })
+    .join(', ');
+  const addressLine1 = houseAndStreet || loc.addressLine1.trim();
+  const addressLine2Parts = [loc.buildingStreet?.trim(), loc.locality?.trim()].filter(
+    (part): part is string => Boolean(part && part.length > 0 && !addressLine1.toLowerCase().includes(part.toLowerCase())),
+  );
+  const instructionParts = [loc.instructions?.trim(), input.extraInstructions?.trim()].filter(
+    (part, index, list): part is string => Boolean(part && part.length > 0 && list.indexOf(part) === index),
+  );
+
+  return {
+    AddressId: loc.id?.trim() || '',
+    ReceiverName: input.receiverName.trim() || 'Mayapur Bazaar Customer',
+    ReceiverPhone: input.receiverPhone.replace(/\D/g, '').slice(-10),
+    AddressLine1: addressLine1,
+    AddressLine2: addressLine2Parts.join(', '),
+    Landmark: loc.landmark?.trim() || '',
+    City: loc.city?.trim() || '',
+    State: loc.state?.trim() || '',
+    Pincode: normalizePostalCode(loc.postalCode ?? ''),
+    Latitude: coords?.latitude ?? 0,
+    Longitude: coords?.longitude ?? 0,
+    DeliveryInstructions: instructionParts.join(' · '),
+  };
+}
+
+export function buildCashfreeCartItems(
+  lines: readonly {
+    product: { id: string; name: string; unit: string; price: number };
+    quantity: number;
+  }[],
+): CashfreeCartItemModel[] {
+  return lines
+    .filter((line) => line.product.id.trim().length > 0 && Number.isFinite(line.quantity) && line.quantity > 0)
+    .map((line) => {
+      const unitPrice = roundCurrency(line.product.price);
+      const quantity = Math.floor(line.quantity);
+      return {
+        ProductId: line.product.id.trim(),
+        ProductName: line.product.name.trim(),
+        Quantity: quantity,
+        Unit: line.product.unit.trim() || '1 pc',
+        UnitPrice: unitPrice,
+        TotalPrice: roundCurrency(unitPrice * quantity),
+      };
+    });
+}
+
+export function buildCashfreePaymentRequest(input: {
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string;
+  paymentMode?: string;
+  currency?: string;
+  bill: Pick<DemoCheckoutBill, 'itemTotal' | 'deliveryFee' | 'discount' | 'grandTotal'>;
+  location: DeliveryLocation;
+  lines: readonly {
+    product: { id: string; name: string; unit: string; price: number };
+    quantity: number;
+  }[];
+  extraInstructions?: string;
+}): CashfreePaymentCreateRequest {
+  const phone = input.customerPhone.replace(/\D/g, '').slice(-10);
+  const name = input.customerName.trim() || 'Mayapur Bazaar Customer';
+
+  return {
+    CustomerId: input.customerId.trim() || phone,
+    CustomerName: name,
+    CustomerPhone: phone,
+    CustomerEmail: input.customerEmail.trim(),
+    PaymentMode: (input.paymentMode ?? 'ONLINE').trim() || 'ONLINE',
+    Currency: (input.currency ?? 'INR').trim() || 'INR',
+    Subtotal: roundCurrency(input.bill.itemTotal),
+    DeliveryCharge: roundCurrency(input.bill.deliveryFee),
+    DiscountAmount: roundCurrency(input.bill.discount),
+    TotalAmount: roundCurrency(input.bill.grandTotal),
+    DeliveryAddress: buildCashfreeDeliveryAddress({
+      location: input.location,
+      receiverName: name,
+      receiverPhone: phone,
+      extraInstructions: input.extraInstructions,
+    }),
+    CartItems: buildCashfreeCartItems(input.lines),
+  };
+}
+
 /**
  * POST /api/values/PaymentGatway
- * Backend creates the Cashfree order with server credentials and returns payment_session_id.
+ * Sends the documented CashfreePaymentRequest DTO (CartItems, Subtotal, DeliveryCharge,
+ * DiscountAmount, TotalAmount, DeliveryAddress) and obtains a Cashfree payment_session_id.
  */
 export async function createCashfreePaymentOrder(
   request: CashfreePaymentCreateRequest,
 ): Promise<CashfreePaymentCreateResult> {
-  const amount = Number(request.Amount);
-  if (!Number.isFinite(amount) || amount <= 0) {
-    return { status: 'Failed', message: 'A valid payable amount is required.' };
+  if (isLiveCashfreeCheckoutBlocked()) {
+    return { status: 'Failed', message: LIVE_PAYMENT_BLOCKED_MESSAGE };
   }
-  const phone = request.CustomerPhone.trim();
+  const totalAmount = roundCurrency(Number(request.TotalAmount));
+  if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+    return { status: 'Failed', message: 'A valid payable total amount is required.' };
+  }
+  const phone = request.CustomerPhone.replace(/\D/g, '').slice(-10);
   if (phone.length < 10) {
     return { status: 'Failed', message: 'A valid mobile number is required for payment.' };
+  }
+  if (!Array.isArray(request.CartItems) || request.CartItems.length === 0) {
+    return { status: 'Failed', message: 'At least one in-stock cart item is required for payment.' };
+  }
+  const addr = request.DeliveryAddress;
+  if (
+    !addr ||
+    addr.AddressLine1.trim().length < 5 ||
+    addr.City.trim().length < 2 ||
+    normalizePostalCode(addr.Pincode).length !== 6
+  ) {
+    return { status: 'Failed', message: 'A complete delivery address with city and 6-digit PIN is required.' };
+  }
+
+  const cartItems = request.CartItems.map((item) => {
+    const qty = Number(item.Quantity);
+    const unitPrice = roundCurrency(Number(item.UnitPrice));
+    return {
+      ProductId: String(item.ProductId ?? '').trim(),
+      ProductName: String(item.ProductName ?? '').trim(),
+      Quantity: qty,
+      Unit: String(item.Unit ?? '').trim() || '1 pc',
+      UnitPrice: unitPrice,
+      TotalPrice: roundCurrency(Number.isFinite(Number(item.TotalPrice)) ? Number(item.TotalPrice) : unitPrice * qty),
+    };
+  });
+  if (cartItems.some((item) => !item.ProductId || !Number.isFinite(item.Quantity) || item.Quantity <= 0 || item.UnitPrice < 0)) {
+    return { status: 'Failed', message: 'One or more cart items are invalid.' };
   }
 
   const payload: CashfreePaymentCreateRequest = {
     CustomerId: request.CustomerId.trim() || phone,
     CustomerName: request.CustomerName.trim() || 'Mayapur Bazaar Customer',
-    CustomerEmail: request.CustomerEmail.trim(),
     CustomerPhone: phone,
-    Amount: amount,
+    CustomerEmail: request.CustomerEmail.trim(),
+    PaymentMode: request.PaymentMode.trim() || 'ONLINE',
+    Currency: request.Currency.trim() || 'INR',
+    Subtotal: roundCurrency(Number(request.Subtotal)),
+    DeliveryCharge: roundCurrency(Number(request.DeliveryCharge)),
+    DiscountAmount: roundCurrency(Number(request.DiscountAmount)),
+    TotalAmount: totalAmount,
+    DeliveryAddress: {
+      AddressId: addr.AddressId.trim(),
+      ReceiverName: addr.ReceiverName.trim() || request.CustomerName.trim() || 'Mayapur Bazaar Customer',
+      ReceiverPhone: addr.ReceiverPhone.replace(/\D/g, '').slice(-10) || phone,
+      AddressLine1: addr.AddressLine1.trim(),
+      AddressLine2: addr.AddressLine2.trim(),
+      Landmark: addr.Landmark.trim(),
+      City: addr.City.trim(),
+      State: addr.State.trim(),
+      Pincode: normalizePostalCode(addr.Pincode),
+      Latitude: Number.isFinite(addr.Latitude) ? addr.Latitude : 0,
+      Longitude: Number.isFinite(addr.Longitude) ? addr.Longitude : 0,
+      DeliveryInstructions: addr.DeliveryInstructions.trim(),
+    },
+    CartItems: cartItems,
   };
 
   const result = await postJson(PAYMENT_API.create, payload);
-  const record = firstRecord(result.body);
+  const record = unwrapPayloadRecord(result.body);
   const status = textField(record?.Status, record?.status) ?? (result.status >= 200 && result.status < 300 ? 'Unknown' : 'Failed');
   const message =
     safeServerMessage(result.body) ??
@@ -98,8 +280,17 @@ export async function createCashfreePaymentOrder(
     record?.paymentSessionId,
     record?.payment_session_id,
   );
-  const orderAmount = numberField(record?.OrderAmount, record?.orderAmount, record?.Amount, record?.amount) ?? amount;
-  const currency = textField(record?.Currency, record?.currency) ?? 'INR';
+  const orderAmount =
+    numberField(
+      record?.OrderAmount,
+      record?.orderAmount,
+      record?.order_amount,
+      record?.TotalAmount,
+      record?.totalAmount,
+      record?.Amount,
+      record?.amount,
+    ) ?? totalAmount;
+  const currency = textField(record?.Currency, record?.currency) ?? payload.Currency;
 
   if (!orderId || !paymentSessionId) {
     return {
@@ -139,14 +330,18 @@ export async function verifyCashfreePayment(orderId: string): Promise<CashfreePa
   }
 
   const result = await getJson(PAYMENT_API.verify, { order_id: id });
-  const record = firstRecord(result.body);
+  const record = unwrapPayloadRecord(result.body);
   const apiStatus = textField(record?.Status, record?.status) ?? (result.status === 0 ? 'Failed' : 'Unknown');
   const rawPaymentStatus = textField(
     record?.PaymentStatus,
     record?.paymentStatus,
     record?.payment_status,
     record?.OrderStatus,
+    record?.orderStatus,
     record?.order_status,
+    record?.cf_status,
+    record?.TxStatus,
+    record?.txStatus,
   );
   const mapped = mapVerifyOutcome({ apiStatus, paymentStatus: rawPaymentStatus });
   const message =
@@ -156,6 +351,17 @@ export async function verifyCashfreePayment(orderId: string): Promise<CashfreePa
       ? 'Unable to verify payment right now. Status stays unresolved.'
       : 'Payment verification response was empty.');
 
+  const amount = numberField(
+    record?.OrderAmount,
+    record?.orderAmount,
+    record?.order_amount,
+    record?.TotalAmount,
+    record?.totalAmount,
+    record?.Amount,
+    record?.amount,
+  );
+  const currency = textField(record?.Currency, record?.currency);
+
   // Network/timeout: keep unresolved — do not mark failed.
   if (result.status === 0) {
     return {
@@ -163,8 +369,8 @@ export async function verifyCashfreePayment(orderId: string): Promise<CashfreePa
       orderId: id,
       paymentStatus: 'ACTIVE',
       rawPaymentStatus,
-      amount: numberField(record?.Amount, record?.amount, record?.OrderAmount),
-      currency: textField(record?.Currency, record?.currency),
+      amount,
+      currency,
       message,
       outcome: 'pending',
       isPaid: false,
@@ -176,8 +382,8 @@ export async function verifyCashfreePayment(orderId: string): Promise<CashfreePa
     orderId: textField(record?.OrderId, record?.orderId, record?.order_id) ?? id,
     paymentStatus: mapped.code,
     rawPaymentStatus,
-    amount: numberField(record?.Amount, record?.amount, record?.OrderAmount, record?.orderAmount),
-    currency: textField(record?.Currency, record?.currency),
+    amount,
+    currency,
     message,
     outcome: mapped.outcome,
     isPaid: mapped.isPaid,

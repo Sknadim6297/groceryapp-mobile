@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AnimatedPressable } from '@/components/ui/AnimatedPressable';
 import { AppIcon, type AppIconName } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
+import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import {
   featuredSupportFaqs,
@@ -143,7 +144,11 @@ export default function HelpScreen() {
             </View>
             <View style={styles.complaintCopy}>
               <Text style={styles.complaintTitle}>Raise a complaint</Text>
-              <Text style={styles.complaintBody}>File a local support request or open chat</Text>
+              <Text style={styles.complaintBody}>
+                {UI_PREVIEW_MODE
+                  ? 'File a local support request or open chat'
+                  : 'View complaints screen (backend integration pending)'}
+              </Text>
             </View>
             <AppIcon name="chevron" color={colors.textSecondary} size={18} />
           </AnimatedPressable>
@@ -218,17 +223,21 @@ export default function HelpScreen() {
               </View>
             </View>
             <View style={styles.chatCopy}>
-              <Text style={styles.chatTitle}>Demo Chat</Text>
+              <Text style={styles.chatTitle}>{UI_PREVIEW_MODE ? 'Demo Chat' : 'Support Chat'}</Text>
               <Text style={styles.chatBody}>
-                Local practice chat on this device — not connected to a live support agent
+                {UI_PREVIEW_MODE
+                  ? 'Local practice chat on this device — not connected to a live support agent'
+                  : 'Coming Soon — backend helpdesk chat integration is pending'}
               </Text>
               <AnimatedPressable
                 accessibilityRole="button"
-                accessibilityLabel="Open demo chat"
+                accessibilityLabel={UI_PREVIEW_MODE ? 'Open demo chat' : 'Open support chat'}
                 onPress={openLiveChat}
                 style={styles.chatCta}>
                 <AppIcon name="chat" color={colors.white} size={14} />
-                <Text style={styles.chatCtaLabel}>Open Demo Chat</Text>
+                <Text style={styles.chatCtaLabel}>
+                  {UI_PREVIEW_MODE ? 'Open Demo Chat' : 'Open Support Chat'}
+                </Text>
               </AnimatedPressable>
             </View>
           </Animated.View>

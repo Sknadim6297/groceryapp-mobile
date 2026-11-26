@@ -3,6 +3,7 @@ import {
   ArrowDownUp,
   ArrowRight,
   Bell,
+  Bike,
   Briefcase,
   Calendar,
   Camera,
@@ -10,12 +11,13 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Bike,
+  CircleHelp,
   Clock,
   Copy,
   CreditCard,
   Crosshair,
   Crown,
+  EllipsisVertical,
   Flame,
   Flashlight,
   Gift,
@@ -24,6 +26,7 @@ import {
   History,
   House,
   Image as ImageIcon,
+  Info,
   Lamp,
   LayoutGrid,
   Leaf,
@@ -32,9 +35,9 @@ import {
   LogOut,
   Mail,
   MapPin,
+  MapPinned,
   Menu,
   MessageCircle,
-  Info,
   Minus,
   Package,
   Paperclip,
@@ -43,13 +46,14 @@ import {
   Phone,
   Plug,
   Plus,
-  CircleHelp,
+  ReceiptText,
+  RotateCcw,
   RotateCw,
-  SendHorizontal,
   ScanLine,
   Search,
-  Share2,
+  SendHorizontal,
   Settings,
+  Share2,
   ShieldCheck,
   ShoppingBag,
   ShoppingBasket,
@@ -62,32 +66,65 @@ import {
   ThumbsDown,
   ThumbsUp,
   TicketPercent,
+  Trash2,
   Truck,
-  Undo2,
-  User,
-  Users,
+  UserRound,
+  UsersRound,
   Wallet,
   X,
   Zap,
 } from 'lucide-react-native';
 import type { ColorValue } from 'react-native';
 
+import { colors, iconSizes } from '@/constants/theme';
+
 const icons = {
-  clock: Clock,
-  cart: ShoppingCart,
-  menu: Menu,
-  search: Search,
+  // Primary navigation & core commerce
   home: House,
   homeFocused: House,
-  shop: Store,
-  stores: MapPin,
-  profile: User,
+  categories: LayoutGrid,
+  grid: LayoutGrid,
+  shop: ShoppingBag,
+  bag: ShoppingBag,
+  store: Store,
+  cart: ShoppingCart,
+  basket: ShoppingBasket,
+  orders: Package,
+  box: Package,
+  tracking: Truck,
+  truck: Truck,
+  mapPin: MapPin,
+  stores: MapPinned,
+  addresses: MapPinned,
+  profile: UserRound,
+
+  // Account, payments & offers
+  card: CreditCard,
+  wallet: Wallet,
+  ticket: TicketPercent,
+  coupons: TicketPercent,
+  returns: RotateCcw,
+  bell: Bell,
+  transactions: ReceiptText,
+  users: UsersRound,
+  help: CircleHelp,
+  settings: Settings,
+  heart: Heart,
+  heartFill: Heart,
+  search: Search,
+
+  // Utility & UI controls
+  clock: Clock,
+  menu: Menu,
+  more: EllipsisVertical,
   chevron: ChevronRight,
+  chevronDown: ChevronDown,
+  back: ChevronLeft,
+  arrow: ArrowRight,
   bolt: Zap,
   percent: Percent,
   leaf: Leaf,
-  arrow: ArrowRight,
-  back: ChevronLeft,
+  leafLine: Leaf,
   camera: Camera,
   copy: Copy,
   phone: Phone,
@@ -97,41 +134,28 @@ const icons = {
   mail: Mail,
   calendar: Calendar,
   briefcase: Briefcase,
-  bell: Bell,
-  chevronDown: ChevronDown,
   scan: ScanLine,
-  heart: Heart,
-  heartFill: Heart,
   plus: Plus,
   minus: Minus,
   crown: Crown,
-  box: Package,
   shield: ShieldCheck,
   headset: Headset,
   chat: MessageCircle,
-  help: CircleHelp,
-  truck: Truck,
-  grid: LayoutGrid,
-  leafLine: Leaf,
   flame: Flame,
   plug: Plug,
   plant: Sprout,
   gift: Gift,
   refresh: RotateCw,
-  bag: ShoppingBag,
-  basket: ShoppingBasket,
   star: Star,
   close: X,
-  card: CreditCard,
   link: Link,
   share: Share2,
   lamp: Lamp,
-  ticket: TicketPercent,
   sliders: SlidersHorizontal,
   sort: ArrowDownUp,
   history: History,
-  settings: Settings,
   tag: Tag,
+  trash: Trash2,
   bike: Bike,
   crosshair: Crosshair,
   flashlight: Flashlight,
@@ -142,39 +166,44 @@ const icons = {
   send: SendHorizontal,
   info: Info,
   logout: LogOut,
-  wallet: Wallet,
-  users: Users,
-  returns: Undo2,
 } as const satisfies Record<string, LucideIcon>;
 
 export type AppIconName = keyof typeof icons;
+export { iconSizes };
 
 type AppIconProps = {
   name: AppIconName;
-  color: ColorValue;
+  color?: ColorValue;
   size?: number;
-  /** Kept so existing calls compile. Every icon uses the same 2px rounded stroke. */
+  /** Kept for backwards compatibility; all icons follow a unified stroke system. */
   weight?: 'medium' | 'light';
   /** Solid fill for hearts/stars when selected. */
   filled?: boolean;
+  strokeWidth?: number;
 };
 
-const stroke: Pick<LucideProps, 'strokeWidth' | 'strokeLinecap' | 'strokeLinejoin'> = {
-  strokeWidth: 2,
+const baseStroke: Pick<LucideProps, 'strokeLinecap' | 'strokeLinejoin'> = {
   strokeLinecap: 'round',
   strokeLinejoin: 'round',
 };
 
-export function AppIcon({ name, color, size = 24, filled = false }: AppIconProps) {
+export function AppIcon({
+  name,
+  color = colors.text,
+  size = iconSizes.nav,
+  filled = false,
+  strokeWidth = 1.85,
+}: AppIconProps) {
   const Icon = icons[name];
-  const resolved = typeof color === 'string' ? color : '#171717';
+  const resolved = typeof color === 'string' ? color : colors.text;
   const useFill = filled || name === 'heartFill';
   return (
     <Icon
       color={resolved}
       size={size}
       fill={useFill ? resolved : 'none'}
-      {...stroke}
+      strokeWidth={strokeWidth}
+      {...baseStroke}
     />
   );
 }

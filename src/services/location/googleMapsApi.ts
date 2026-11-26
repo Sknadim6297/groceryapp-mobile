@@ -1,25 +1,25 @@
 import type { DeliveryLocation, LocationSearchResult } from '@/types/location';
 import { formatDeliveryAddress } from '@/data/referenceLocations';
+import { MAPS_PROXY_API, MAPS_PROXY_AVAILABLE } from '@/constants/mapsProxy';
 
 /**
- * Client-side Google Geocoding + Places Autocomplete (New).
- * Uses EXPO_PUBLIC_GOOGLE_MAPS_API_KEY — restrict that key in Cloud Console
- * (HTTP referrers for web, Android/iOS app restrictions for native where possible,
- * and API restrictions: Geocoding + Places).
+ * Google Geocoding + Places Autocomplete (New) via the BACKEND PROXY.
+ *
+ * No Google key is used or bundled here: the Android Maps SDK key cannot call REST APIs, and a
+ * REST-capable key must never ship in the APK. The proxy holds the server key and returns the
+ * unmodified Google response bodies, so the parsing below stays the same.
+ * Disabled until `MAPS_PROXY_AVAILABLE` is true (backend routes are pending — see mapsProxy.ts).
  */
-
-const GEOCODE_URL = 'https://maps.googleapis.com/maps/api/geocode/json';
-const PLACES_AUTOCOMPLETE_URL = 'https://places.googleapis.com/v1/places:autocomplete';
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
 type GeocodeResult = {
   formatted_address?: string;
-  address_components?: Array<{
+  address_components?: {
     long_name: string;
     short_name: string;
     types: string[];
-  }>;
+  }[];
   geometry?: {
     location?: { lat: number; lng: number };
   };
@@ -31,12 +31,9 @@ type GeocodeResponse = {
   error_message?: string;
 };
 
-function googleMapsApiKey(): string {
-  return (process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY ?? '').trim();
-}
-
+/** True only when the backend Places/Geocoding proxy is live. */
 export function isGoogleMapsApiConfigured(): boolean {
-  return googleMapsApiKey().length > 8;
+  return MAPS_PROXY_AVAILABLE;
 }
 
 function component(
@@ -59,6 +56,7 @@ function addressFromGeocode(
   const premise = component(parts, 'premise');
   const sublocality =
     component(parts, 'sublocality_level_1') ||
+    component(parts, 'sublocality_level_2') ||
     component(parts, 'sublocality') ||
     component(parts, 'neighborhood');
   const locality =
@@ -66,12 +64,20 @@ function addressFromGeocode(
     component(parts, 'administrative_area_level_2') ||
     sublocality;
   const street = [streetNumber, route].filter(Boolean).join(' ');
-  const addressLine1 = street || premise || sublocality || result.formatted_address || locality;
+  // Prefer road + neighbourhood (BigBasket-style) over a huge formatted_address dump.
+  const compactLine = [street || premise, sublocality].filter(Boolean).join(', ');
+  const addressLine1 =
+    compactLine ||
+    street ||
+    premise ||
+    sublocality ||
+    result.formatted_address ||
+    locality;
   const city = component(parts, 'locality') || component(parts, 'administrative_area_level_2');
   const state = component(parts, 'administrative_area_level_1');
   const postalCode = component(parts, 'postal_code');
   const country = component(parts, 'country');
-  const label = sublocality || locality || city || 'Selected location';
+  const label = sublocality || route || locality || city || 'Selected location';
 
   return {
     id: `${source}-${latitude.toFixed(5)}-${longitude.toFixed(5)}`,
@@ -113,22 +119,36 @@ export async function googleReverseGeocode(
   longitude: number,
   source: DeliveryLocation['source'] = 'map',
 ): Promise<DeliveryLocation | null> {
-  const key = googleMapsApiKey();
-  if (!key) {
+  if (!MAPS_PROXY_AVAILABLE) {
     return null;
   }
   const url =
-    `${GEOCODE_URL}?latlng=${encodeURIComponent(`${latitude},${longitude}`)}` +
-    `&key=${encodeURIComponent(key)}&language=en&region=in`;
+    `${MAPS_PROXY_API.reverseGeocode}?lat=${encodeURIComponent(String(latitude))}` +
+    `&lng=${encodeURIComponent(String(longitude))}&language=en&region=in`;
   try {
     const data = await fetchJson<GeocodeResponse>(url);
-    if (data.status !== 'OK' || !data.results?.[0]) {
+    if (data.status !== 'OK' || !data.results?.length) {
       if (__DEV__ && data.status !== 'ZERO_RESULTS') {
         console.warn('[google-geocode:reverse]', data.status, data.error_message ?? '');
       }
       return null;
     }
-    return addressFromGeocode(data.results[0], latitude, longitude, source);
+    // Prefer a result with a road / neighbourhood over a coarse city-only hit.
+    const ranked = [...data.results].sort((left, right) => {
+      const score = (result: GeocodeResult) => {
+        const parts = result.address_components ?? [];
+        return (
+          (parts.some((part) => part.types.includes('route')) ? 4 : 0) +
+          (parts.some((part) => part.types.includes('sublocality') || part.types.includes('sublocality_level_1'))
+            ? 3
+            : 0) +
+          (parts.some((part) => part.types.includes('neighborhood')) ? 2 : 0) +
+          (parts.some((part) => part.types.includes('street_number')) ? 1 : 0)
+        );
+      };
+      return score(right) - score(left);
+    });
+    return addressFromGeocode(ranked[0]!, latitude, longitude, source);
   } catch (error) {
     if (__DEV__) {
       console.warn('[google-geocode:reverse]', error);
@@ -138,14 +158,13 @@ export async function googleReverseGeocode(
 }
 
 export async function googleForwardGeocode(query: string): Promise<LocationSearchResult[]> {
-  const key = googleMapsApiKey();
   const trimmed = query.trim();
-  if (!key || trimmed.length < 2) {
+  if (!MAPS_PROXY_AVAILABLE || trimmed.length < 2) {
     return [];
   }
   const url =
-    `${GEOCODE_URL}?address=${encodeURIComponent(trimmed)}` +
-    `&key=${encodeURIComponent(key)}&language=en&region=in&components=country:IN`;
+    `${MAPS_PROXY_API.geocode}?address=${encodeURIComponent(trimmed)}` +
+    `&language=en&region=in&components=country:IN`;
   try {
     const data = await fetchJson<GeocodeResponse>(url);
     if (data.status !== 'OK' || !data.results?.length) {
@@ -171,7 +190,7 @@ export async function googleForwardGeocode(query: string): Promise<LocationSearc
 }
 
 type PlacesAutocompleteResponse = {
-  suggestions?: Array<{
+  suggestions?: {
     placePrediction?: {
       placeId?: string;
       text?: { text?: string };
@@ -180,7 +199,7 @@ type PlacesAutocompleteResponse = {
         secondaryText?: { text?: string };
       };
     };
-  }>;
+  }[];
   error?: { message?: string; status?: string };
 };
 
@@ -188,11 +207,11 @@ type PlaceDetailsResponse = {
   id?: string;
   formattedAddress?: string;
   location?: { latitude?: number; longitude?: number };
-  addressComponents?: Array<{
+  addressComponents?: {
     longText?: string;
     shortText?: string;
     types?: string[];
-  }>;
+  }[];
   displayName?: { text?: string };
 };
 
@@ -204,9 +223,8 @@ export async function googlePlacesAutocomplete(
   query: string,
   bias?: { latitude: number; longitude: number },
 ): Promise<LocationSearchResult[]> {
-  const key = googleMapsApiKey();
   const trimmed = query.trim();
-  if (!key || trimmed.length < 2) {
+  if (!MAPS_PROXY_AVAILABLE || trimmed.length < 2) {
     return [];
   }
 
@@ -226,11 +244,10 @@ export async function googlePlacesAutocomplete(
   }
 
   try {
-    const data = await fetchJson<PlacesAutocompleteResponse>(PLACES_AUTOCOMPLETE_URL, {
+    const data = await fetchJson<PlacesAutocompleteResponse>(MAPS_PROXY_API.placesAutocomplete, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Goog-Api-Key': key,
       },
       body: JSON.stringify(body),
     });
@@ -259,21 +276,12 @@ export async function googlePlacesAutocomplete(
 }
 
 async function googlePlaceDetails(placeId: string): Promise<LocationSearchResult | null> {
-  const key = googleMapsApiKey();
-  if (!key) {
+  if (!MAPS_PROXY_AVAILABLE) {
     return null;
   }
-  const fieldMask = 'id,formattedAddress,location,addressComponents,displayName';
-  const resource = placeId.startsWith('places/') ? placeId : `places/${placeId}`;
-  const url = `https://places.googleapis.com/v1/${resource}`;
+  const url = `${MAPS_PROXY_API.placeDetails}?placeId=${encodeURIComponent(placeId.replace(/^places\//, ''))}`;
   try {
-    const data = await fetchJson<PlaceDetailsResponse>(url, {
-      method: 'GET',
-      headers: {
-        'X-Goog-Api-Key': key,
-        'X-Goog-FieldMask': fieldMask,
-      },
-    });
+    const data = await fetchJson<PlaceDetailsResponse>(url, { method: 'GET' });
     const latitude = data.location?.latitude;
     const longitude = data.location?.longitude;
     if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {

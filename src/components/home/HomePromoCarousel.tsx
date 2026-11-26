@@ -1,4 +1,5 @@
 import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
 import { router, useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -16,21 +17,21 @@ import {
 import { useReducedMotion } from 'react-native-reanimated';
 
 import { AppIcon } from '@/components/ui/AppIcon';
-import { colors, fonts, homeLayout, radii, shadow } from '@/constants/theme';
+import { UI_PREVIEW_MODE } from '@/constants/preview';
+import { colors, fonts, homeLayout, iconSizes, radii, shadow } from '@/constants/theme';
+import { homeBannerImage } from '@/data/homeBannerImages';
 import {
-  resolveHomePromoBanners,
+  resolveHomePromoBannersForMode,
   type HomePromoBanner,
   type HomePromoBannerTone,
 } from '@/data/homePromoBanners';
 import { contentColumnWidth } from '@/utils/contentWidth';
 
-const produce = require('@/assets/images/home/banner-produce.jpg');
-
-const AUTOPLAY_MS = 3500;
+const AUTOPLAY_MS = 4200;
 const SIDE_GUTTER = homeLayout.gutter;
-const CARD_GAP = 10;
-const BANNER_HEIGHT = 148;
-const BANNER_HEIGHT_COMPACT = 136;
+const CARD_GAP = 12;
+const BANNER_HEIGHT = 168;
+const BANNER_HEIGHT_COMPACT = 156;
 
 type HomePromoCarouselProps = {
   banners?: readonly HomePromoBanner[];
@@ -41,8 +42,11 @@ export function HomePromoCarousel({ banners }: HomePromoCarouselProps) {
   const reducedMotion = useReducedMotion();
   const { width: windowWidth } = useWindowDimensions();
   const contentWidth = contentColumnWidth(windowWidth);
-  const slides = useMemo(() => resolveHomePromoBanners(banners), [banners]);
-  const cardWidth = Math.round(Math.min(contentWidth * 0.88, contentWidth - SIDE_GUTTER * 2));
+  const slides = useMemo(
+    () => resolveHomePromoBannersForMode(UI_PREVIEW_MODE, banners),
+    [banners],
+  );
+  const cardWidth = Math.round(Math.min(contentWidth - SIDE_GUTTER * 2, contentWidth * 0.92));
   const snapInterval = cardWidth + CARD_GAP;
   const compact = contentWidth < 360;
   const bannerHeight = compact ? BANNER_HEIGHT_COMPACT : BANNER_HEIGHT;
@@ -136,7 +140,6 @@ export function HomePromoCarousel({ banners }: HomePromoCarouselProps) {
 
   function onScrollEndDrag(event: NativeSyntheticEvent<NativeScrollEvent>) {
     syncIndexFromOffset(event.nativeEvent.contentOffset.x);
-    // Soft stops (no momentum) never fire onMomentumScrollEnd on some Android builds.
     if (Math.abs(event.nativeEvent.velocity?.x ?? 0) < 0.05) {
       draggingRef.current = false;
       startTimer();
@@ -191,7 +194,10 @@ export function HomePromoCarousel({ banners }: HomePromoCarouselProps) {
       />
 
       {slides.length > 1 ? (
-        <View style={styles.dots} accessibilityRole="summary" accessibilityLabel={`Banner ${activeIndex + 1} of ${slides.length}`}>
+        <View
+          style={styles.dots}
+          accessibilityRole="summary"
+          accessibilityLabel={`Banner ${activeIndex + 1} of ${slides.length}`}>
           {slides.map((slide, index) => {
             const active = index === activeIndex;
             return (
@@ -226,73 +232,66 @@ function PromoBannerSlide({
   compact: boolean;
 }) {
   const palette = TONE[banner.tone];
-  const lightCta = banner.tone === 'violet' || banner.tone === 'green';
+  const image = banner.presentationImage ?? homeBannerImage(banner.imageKey);
+  const badgeText = banner.badgeLabel?.replace('\n', ' ');
 
   return (
-    <View
-      accessibilityRole="summary"
+    <Pressable
+      accessibilityRole="button"
       accessibilityLabel={banner.accessibilityLabel}
-      style={[styles.card, { height, backgroundColor: palette.background }]}>
-      {banner.presentationImage || banner.showProduceImage ? (
-        <Image
-          source={banner.presentationImage ?? produce}
-          style={styles.produce}
-          contentFit="cover"
-          accessible={false}
-        />
-      ) : null}
-
-      <View
-        style={[
-          styles.copy,
-          banner.presentationImage || banner.showProduceImage ? styles.copyWithImage : null,
-        ]}>
-        {banner.tone === 'violet' ? (
-          <View style={styles.titleRow}>
-            <AppIcon name="bolt" color={colors.primary} size={18} />
-            <Text style={[styles.title, { color: palette.title }, compact && styles.titleCompact]} numberOfLines={2}>
-              {banner.title.replace('\n', ' ')}
-            </Text>
+      onPress={() => router.push(banner.href)}
+      style={({ pressed }) => [
+        styles.card,
+        {
+          height,
+          backgroundColor: palette.fallback,
+          borderColor: palette.border,
+        },
+        pressed && styles.pressed,
+      ]}>
+      {/* Split layout: solid copy panel (always readable) + photo on the right. */}
+      <View style={[styles.copy, compact && styles.copyCompact]}>
+        {badgeText ? (
+          <View
+            style={[styles.pillBadge, { backgroundColor: palette.badgeBg }]}
+            importantForAccessibility="no"
+            accessibilityElementsHidden>
+            <Text style={[styles.pillBadgeText, { color: palette.badgeText }]}>{badgeText}</Text>
           </View>
-        ) : (
-          <Text style={[styles.title, { color: palette.title }, compact && styles.titleCompact]}>{banner.title}</Text>
-        )}
+        ) : null}
+
+        <Text
+          style={[styles.title, { color: palette.title }, compact && styles.titleCompact]}
+          numberOfLines={2}>
+          {banner.title.replace('\n', ' ')}
+        </Text>
         <Text style={[styles.subtitle, { color: palette.subtitle }]} numberOfLines={2}>
           {banner.subtitle}
         </Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={banner.ctaLabel}
-          onPress={() => router.push(banner.href)}
-          style={({ pressed }) => [
-            styles.cta,
-            lightCta ? styles.ctaLight : styles.ctaDark,
-            pressed && styles.pressed,
-          ]}>
-          <Text style={[styles.ctaLabel, lightCta ? styles.ctaLabelDark : styles.ctaLabelLight]}>
-            {banner.ctaLabel}
-          </Text>
-          <AppIcon name="arrow" color={lightCta ? colors.text : colors.white} size={14} />
-        </Pressable>
+
+        <View style={[styles.cta, { backgroundColor: palette.ctaBg }]}>
+          <Text style={[styles.ctaLabel, { color: palette.ctaText }]}>{banner.ctaLabel}</Text>
+          <AppIcon name="arrow" color={palette.ctaText} size={iconSizes.indicator - 2} />
+        </View>
       </View>
 
-      {banner.badgeLabel ? (
-        <View
-          style={[
-            styles.badge,
-            banner.tone === 'mint' && styles.badgeFresh,
-            banner.tone === 'violet' && styles.badgeMinutes,
-            banner.demoOnly && styles.badgeDemo,
-          ]}
-          importantForAccessibility="no"
-          accessibilityElementsHidden>
-          <Text
-            style={[
-              styles.badgeText,
-              (banner.tone === 'mint' || banner.demoOnly) && styles.badgeTextLight,
-            ]}>
-            {banner.badgeLabel}
-          </Text>
+      {image ? (
+        <View style={styles.artWrap} pointerEvents="none">
+          <Image
+            source={image}
+            style={styles.heroImage}
+            contentFit="cover"
+            contentPosition="center"
+            accessible={false}
+            recyclingKey={banner.id}
+            transition={0}
+          />
+          <LinearGradient
+            colors={['rgba(255,255,255,0.22)', 'rgba(255,255,255,0)']}
+            start={{ x: 0, y: 0.5 }}
+            end={{ x: 0.35, y: 0.5 }}
+            style={StyleSheet.absoluteFillObject}
+          />
         </View>
       ) : null}
 
@@ -301,78 +300,140 @@ function PromoBannerSlide({
           <Text style={styles.demoRibbonLabel}>DEMO</Text>
         </View>
       ) : null}
-    </View>
+    </Pressable>
   );
 }
 
+/**
+ * Full-bleed hero palettes — left scrim keeps copy readable over produce photography.
+ */
 const TONE: Record<
   HomePromoBannerTone,
-  { background: string; title: string; subtitle: string }
+  {
+    fallback: string;
+    border: string;
+    scrim: readonly [string, string, string, string];
+    title: string;
+    subtitle: string;
+    badgeBg: string;
+    badgeText: string;
+    ctaBg: string;
+    ctaText: string;
+  }
 > = {
   warm: {
-    background: '#FFF4C4',
+    fallback: colors.brightYellow,
+    border: colors.borderWarm,
+    scrim: ['rgba(255, 248, 220, 0.94)', 'rgba(255, 248, 220, 0.72)', 'rgba(255, 248, 220, 0.18)', 'rgba(255, 248, 220, 0)'],
     title: colors.text,
-    subtitle: colors.textSecondary,
-  },
-  violet: {
-    background: '#6D28D9',
-    title: colors.white,
-    subtitle: '#EDE9FE',
-  },
-  green: {
-    background: '#22C55E',
-    title: colors.white,
-    subtitle: colors.white,
+    subtitle: 'rgba(17, 24, 39, 0.72)',
+    badgeBg: colors.white,
+    badgeText: colors.primaryInk,
+    ctaBg: colors.ink,
+    ctaText: colors.white,
   },
   mint: {
-    background: '#ECFDF3',
+    fallback: '#F3F7F1',
+    border: colors.borderWarm,
+    scrim: ['rgba(243, 247, 241, 0.94)', 'rgba(243, 247, 241, 0.72)', 'rgba(243, 247, 241, 0.16)', 'rgba(243, 247, 241, 0)'],
     title: colors.text,
     subtitle: colors.textSecondary,
+    badgeBg: colors.softYellow,
+    badgeText: colors.primaryInk,
+    ctaBg: colors.ink,
+    ctaText: colors.white,
+  },
+  green: {
+    fallback: colors.softYellow,
+    border: colors.borderWarm,
+    scrim: ['rgba(255, 243, 205, 0.94)', 'rgba(255, 243, 205, 0.7)', 'rgba(255, 243, 205, 0.16)', 'rgba(255, 243, 205, 0)'],
+    title: colors.text,
+    subtitle: 'rgba(17, 24, 39, 0.72)',
+    badgeBg: colors.white,
+    badgeText: colors.primaryInk,
+    ctaBg: colors.ink,
+    ctaText: colors.white,
   },
   cream: {
-    background: colors.cream,
+    fallback: colors.white,
+    border: colors.borderWarm,
+    scrim: ['rgba(255, 255, 255, 0.94)', 'rgba(255, 255, 255, 0.72)', 'rgba(255, 255, 255, 0.14)', 'rgba(255, 255, 255, 0)'],
     title: colors.text,
     subtitle: colors.textSecondary,
+    badgeBg: colors.softYellow,
+    badgeText: colors.primaryInk,
+    ctaBg: colors.primary,
+    ctaText: colors.text,
+  },
+  violet: {
+    fallback: colors.ink,
+    border: colors.ink,
+    scrim: ['rgba(17, 24, 39, 0.9)', 'rgba(17, 24, 39, 0.65)', 'rgba(17, 24, 39, 0.18)', 'rgba(17, 24, 39, 0)'],
+    title: colors.white,
+    subtitle: 'rgba(255, 255, 255, 0.78)',
+    badgeBg: colors.brightYellow,
+    badgeText: colors.ink,
+    ctaBg: colors.primary,
+    ctaText: colors.ink,
   },
 };
 
 const styles = StyleSheet.create({
   wrap: {
-    marginTop: 16,
+    marginTop: 14,
   },
   card: {
     borderRadius: radii.lg,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
+    flexDirection: 'row',
+    alignItems: 'stretch',
     ...shadow.soft,
   },
-  produce: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    width: '48%',
+  artWrap: {
+    width: '44%',
+    marginVertical: 8,
+    marginRight: 8,
+    borderRadius: radii.sm,
+    overflow: 'hidden',
+    backgroundColor: colors.cream,
+  },
+  heroImage: {
+    width: '100%',
+    height: '100%',
   },
   copy: {
-    height: '100%',
+    flex: 1,
+    minWidth: 0,
     justifyContent: 'center',
-    paddingLeft: 14,
-    paddingRight: 14,
-    zIndex: 1,
-    gap: 6,
+    paddingVertical: 14,
+    paddingLeft: 16,
+    paddingRight: 10,
+    gap: 5,
   },
-  copyWithImage: {
-    width: '58%',
-    paddingRight: 6,
+  copyCompact: {
+    paddingLeft: 12,
+    paddingRight: 8,
   },
-  titleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+  pillBadge: {
+    alignSelf: 'flex-start',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    marginBottom: 2,
+  },
+  pillBadgeText: {
+    fontFamily: fonts.bold,
+    fontSize: 10,
+    lineHeight: 12,
+    letterSpacing: 0.3,
+    textTransform: 'uppercase',
   },
   title: {
     fontFamily: fonts.bold,
     fontSize: 18,
     lineHeight: 22,
+    letterSpacing: -0.2,
   },
   titleCompact: {
     fontSize: 16,
@@ -384,76 +445,28 @@ const styles = StyleSheet.create({
     lineHeight: 16,
   },
   cta: {
-    marginTop: 6,
+    marginTop: 8,
     alignSelf: 'flex-start',
-    minHeight: 34,
+    minHeight: 32,
     paddingHorizontal: 12,
-    borderRadius: 17,
+    borderRadius: 16,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-  },
-  ctaDark: {
-    backgroundColor: colors.text,
-  },
-  ctaLight: {
-    backgroundColor: colors.white,
+    gap: 5,
   },
   ctaLabel: {
     fontFamily: fonts.semibold,
     fontSize: 12,
     lineHeight: 16,
   },
-  ctaLabelLight: {
-    color: colors.white,
-  },
-  ctaLabelDark: {
-    color: colors.text,
-  },
-  badge: {
-    position: 'absolute',
-    top: 12,
-    right: 12,
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 2,
-  },
-  badgeMinutes: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-  },
-  badgeFresh: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: colors.success,
-  },
-  badgeDemo: {
-    backgroundColor: colors.ink,
-  },
-  badgeText: {
-    fontFamily: fonts.bold,
-    fontSize: 9,
-    lineHeight: 11,
-    color: colors.text,
-    textAlign: 'center',
-  },
-  badgeTextLight: {
-    color: colors.white,
-  },
   demoRibbon: {
     position: 'absolute',
     left: 10,
     top: 10,
     backgroundColor: colors.ink,
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
     zIndex: 2,
   },
   demoRibbonLabel: {
@@ -469,16 +482,16 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   dot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
     backgroundColor: 'rgba(17, 24, 39, 0.16)',
   },
   dotActive: {
     width: 18,
-    backgroundColor: colors.primaryDark,
+    backgroundColor: colors.primaryInk,
   },
   pressed: {
-    opacity: 0.82,
+    opacity: 0.9,
   },
 });

@@ -18,21 +18,59 @@ function splitLegacyLine(addressLine1: string): { houseNumber: string; buildingS
   return { houseNumber: '', buildingStreet: trimmed };
 }
 
+function recoverStreetFromPossibleJson(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) {
+    return trimmed;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    for (const key of ['Address', 'address', 'AddressLine1', 'addressLine1', 'AddressLine', 'addressLine']) {
+      const value = parsed[key];
+      if (typeof value === 'string' && value.trim().length > 0 && !value.trim().startsWith('{')) {
+        return value.trim();
+      }
+    }
+  } catch {
+    // Incomplete JSON left from an older buggy parse — drop it.
+  }
+  return '';
+}
+
 export function savedAddressToDeliveryLocation(address: SavedAddress): DeliveryLocation {
+  const addressLine1 = recoverStreetFromPossibleJson(address.addressLine1);
+  const city = cleanSavedPart(address.city) ?? '';
+  const state = cleanSavedPart(address.state) ?? '';
+  const postalCode = cleanSavedPart(address.postalCode) ?? address.postalCode;
   return {
     id: address.id,
     label: displayAddressLabel(address),
-    addressLine1: address.addressLine1,
-    landmark: address.landmark,
-    locality: address.area,
-    city: address.city,
-    state: address.state,
-    postalCode: address.postalCode,
+    addressLine1:
+      addressLine1 ||
+      [cleanSavedPart(address.houseNumber), cleanSavedPart(address.buildingStreet), city, state, postalCode]
+        .filter(Boolean)
+        .join(', '),
+    landmark: cleanSavedPart(address.landmark) ?? undefined,
+    locality: cleanSavedPart(address.area) ?? undefined,
+    city: city || undefined,
+    state: state || undefined,
+    postalCode: postalCode || undefined,
     country: address.country,
     latitude: address.latitude,
     longitude: address.longitude,
     source: 'saved',
     fixKind: 'saved',
+    // Structured parts the customer typed in the address form. `streetName: ''` marks that
+    // `addressLine1` is already the composed "house, building/street" line.
+    ...(address.houseNumber || address.buildingStreet
+      ? {
+          houseNumber: address.houseNumber,
+          buildingStreet: address.buildingStreet,
+          streetName: '',
+        }
+      : {}),
+    instructions: address.instructions,
+    addressConfirmed: true,
   };
 }
 
@@ -65,12 +103,26 @@ export function deliveryLocationToDraft(location: DeliveryLocation, base?: Saved
         ? current.label
         : 'Other';
   const split = splitLegacyLine(location.addressLine1 || current.buildingStreet);
+  // Locations confirmed on the map screen carry the customer's own house/building details.
+  const structured =
+    location.houseNumber !== undefined ||
+    location.buildingStreet !== undefined ||
+    location.streetName !== undefined;
+  const structuredBuilding = [location.buildingStreet, location.streetName]
+    .map((part) => (part ?? '').trim())
+    .filter((part) => part.length > 0)
+    .join(', ');
   return {
     ...current,
     label,
     customLabel: label === 'Other' ? (location.label !== 'Other' ? location.label : current.customLabel) : '',
-    houseNumber: current.houseNumber || split.houseNumber,
-    buildingStreet: current.buildingStreet || split.buildingStreet || location.addressLine1 || '',
+    houseNumber: structured ? (location.houseNumber ?? current.houseNumber) : current.houseNumber || split.houseNumber,
+    buildingStreet: structured
+      ? location.buildingStreet !== undefined
+        ? structuredBuilding || current.buildingStreet
+        : current.buildingStreet || structuredBuilding
+      : current.buildingStreet || split.buildingStreet || location.addressLine1 || '',
+    instructions: location.instructions ?? current.instructions,
     area: location.locality || current.area,
     addressLine1: location.addressLine1 || composeAddressLine1(current),
     landmark: location.landmark ?? current.landmark,
@@ -83,17 +135,35 @@ export function deliveryLocationToDraft(location: DeliveryLocation, base?: Saved
   };
 }
 
+function cleanSavedPart(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.replace(/\s+/g, ' ').trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('{') ||
+    trimmed.startsWith('[') ||
+    trimmed.startsWith('"') ||
+    /"[A-Za-z]+"\s*:/.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
 export function formatSavedAddressLines(address: SavedAddress): string {
+  const street = cleanSavedPart(address.buildingStreet) || cleanSavedPart(address.addressLine1);
   return [
-    address.houseNumber,
-    address.buildingStreet || address.addressLine1,
-    address.area,
-    address.landmark,
-    address.city,
-    address.state,
-    address.postalCode,
+    cleanSavedPart(address.houseNumber),
+    street,
+    cleanSavedPart(address.area),
+    cleanSavedPart(address.landmark),
+    cleanSavedPart(address.city),
+    cleanSavedPart(address.state),
+    cleanSavedPart(address.postalCode),
   ]
-    .filter((part) => part && part.trim().length > 0)
+    .filter((part): part is string => Boolean(part && part.length > 0))
     .join(', ');
 }
 

@@ -15,13 +15,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { LocationFlowHeader } from '@/components/location/LocationFlowHeader';
 import { AppIcon } from '@/components/ui/AppIcon';
+import { useToast } from '@/components/ui/AppToast';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { colors, fonts, homeLayout } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
 import { useDeliveryLocation } from '@/context/DeliveryLocationContext';
 import { useSavedAddresses } from '@/context/SavedAddressesContext';
 import { useKeyboardOverlap } from '@/hooks/useKeyboardOverlap';
-import { canUseDevelopmentHome } from '@/services/devOtp';
+import { canUseDevelopmentHome, isDevOtpEnabled } from '@/services/devOtp';
 import { profileRoutes } from '@/navigation/profileRoutes';
 import { locationRoutes } from '@/navigation/locationRoutes';
 import type { AddressLabel, SavedAddress, SavedAddressDraft } from '@/types/savedAddress';
@@ -99,6 +100,8 @@ function AddressFormBody({
   const insets = useSafeAreaInsets();
   const keyboardCover = useKeyboardOverlap();
   const keyboardOverlap = Platform.OS === 'android' ? keyboardCover : 0;
+  const { showToast } = useToast();
+  const { session } = useAuthSession();
   const { saveAddress, selectAddressForDelivery } = useSavedAddresses();
   const { addressBookResult, beginAddressBookPick, consumeAddressBookResult } = useDeliveryLocation();
   const [draft, setDraft] = useState<SavedAddressDraft>(() =>
@@ -191,6 +194,18 @@ function AddressFormBody({
       return;
     }
     setDirty(false);
+    if (session?.mobile && !isDevOtpEnabled()) {
+      showToast(
+        result.serverSynced ? 'success' : 'info',
+        result.serverSynced
+          ? 'Address saved.'
+          : result.syncMessage
+            ? `Saved on this device. ${result.syncMessage}`
+            : 'Saved on this device. Server sync was not confirmed.',
+      );
+    } else {
+      showToast('success', 'Address saved on this device.');
+    }
     if (selectMode) {
       selectAddressForDelivery(result.address.id);
     }
@@ -198,7 +213,7 @@ function AddressFormBody({
       router.back();
       return;
     }
-    router.replace({ pathname: '/addresses', params: selectMode ? { mode: 'select' } : {} });
+    router.replace(selectMode ? locationRoutes.search : profileRoutes.addresses);
   }
 
   function handleBack() {

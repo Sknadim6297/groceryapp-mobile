@@ -1,7 +1,14 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Href } from 'expo-router';
+import { Platform } from 'react-native';
 
 import type { LocationIntent } from '@/navigation/locationFlow';
+import {
+  activateDeviceConfirmedDeliveryStore,
+  clearConfirmedDelivery,
+  loadConfirmedDelivery,
+  saveConfirmedDelivery,
+} from '@/services/confirmedDeliveryStore';
 import type { DeliveryLocation } from '@/types/location';
 
 type BeginLocationEditOptions = {
@@ -43,7 +50,27 @@ export function DeliveryLocationProvider({ children }: { children: ReactNode }) 
   const [addressBookPick, setAddressBookPick] = useState(false);
   const [addressBookSelectMode, setAddressBookSelectMode] = useState(false);
   const [addressBookResult, setAddressBookResult] = useState<DeliveryLocation | null>(null);
+  // Restore the last customer-confirmed pin after an app restart (never overwrites a newer pick).
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      if (Platform.OS !== 'web') {
+        await activateDeviceConfirmedDeliveryStore();
+      }
+      const restored = await loadConfirmedDelivery();
+      if (cancelled || !restored) {
+        return;
+      }
+      setConfirmed((current) => current ?? restored);
+      setSelection((current) => current ?? restored);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const clearDelivery = useCallback(() => {
+    void clearConfirmedDelivery();
     setSelection(null);
     setConfirmed(null);
     setLocationIntent('change');
@@ -91,6 +118,8 @@ export function DeliveryLocationProvider({ children }: { children: ReactNode }) 
   const applyConfirmed = useCallback((location: DeliveryLocation) => {
     setSelection(location);
     setConfirmed(location);
+    // Saved-book picks are restored by the address book; every other pick is kept on the device.
+    void saveConfirmedDelivery(location);
   }, []);
   const value = useMemo(
     () => ({

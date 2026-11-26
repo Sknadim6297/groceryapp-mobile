@@ -10,7 +10,7 @@ import { OrderReturnRefundModal } from '@/components/orders/OrderReturnRefundMod
 import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { useToast } from '@/components/ui/AppToast';
-import { PlaceholderScreen } from '@/components/ui/PlaceholderScreen';
+import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, radii, shadow, space } from '@/constants/theme';
 import { useCatalog } from '@/context/CatalogContext';
@@ -22,11 +22,18 @@ import type { SimulatedOrder } from '@/types/order';
 import { formatRupee } from '@/utils/cartBill';
 import { orderItemCount, orderStatusLabel } from '@/utils/orderListing';
 
-const POLICY_POINTS = [
+const PREVIEW_POLICY_POINTS = [
   'Returns apply to delivered preview orders only on this device.',
   'Product photos are required so the refund team can review the item condition.',
   'Refund timing depends on a future payments API — nothing is paid out here.',
   'Duplicate return requests for the same order are blocked.',
+] as const;
+
+const LIVE_POLICY_POINTS = [
+  'Online return requests and automated refunds await a published backend returns API.',
+  'Delivered orders and status records appear under My Orders.',
+  'No fabricated return approvals or mock bank refunds are created inside this screen.',
+  'Need assistance with an existing order? Visit Help & Support or Complaints.',
 ] as const;
 
 const TRACK_STEPS = ['Requested', 'Under Review', 'Approved', 'Refunded'] as const;
@@ -37,27 +44,34 @@ export default function ReturnsRefundsScreen() {
   const [returnOrderId, setReturnOrderId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const requested = useMemo(() => orders.filter((order) => order.returnRequested), [orders]);
+  const requested = useMemo(
+    () => (UI_PREVIEW_MODE ? orders.filter((order) => order.returnRequested) : []),
+    [orders],
+  );
   const eligible = useMemo(
-    () => orders.filter((order) => canReturnOrderStatus(order.status, order.returnRequested)),
+    () =>
+      UI_PREVIEW_MODE
+        ? orders.filter((order) => canReturnOrderStatus(order.status, order.returnRequested))
+        : [],
     [orders],
   );
 
-  if (!UI_PREVIEW_MODE) {
-    return (
-      <PlaceholderScreen
-        title="Returns & Refunds"
-        message="Returns and refunds are not connected yet. A live returns API is required before requests can be submitted."
-        withHeader
-      />
-    );
-  }
-
-  const activeReturn = returnOrderId ? orders.find((order) => order.id === returnOrderId) : null;
+  const activeReturn =
+    UI_PREVIEW_MODE && returnOrderId ? orders.find((order) => order.id === returnOrderId) : null;
+  const policyPoints = UI_PREVIEW_MODE ? PREVIEW_POLICY_POINTS : LIVE_POLICY_POINTS;
 
   return (
     <AccountScreenShell title="Returns & Refunds" fallbackHref={profileRoutes.profile}>
-      <DemoBanner message="Demo returns only — requests stay on this device and never trigger a bank refund." />
+      {UI_PREVIEW_MODE ? (
+        <DemoBanner message="Demo returns only — requests stay on this device and never trigger a bank refund." />
+      ) : (
+        <BackendStatusBanner
+          title="Returns & Refunds Integration Pending"
+          badgeLabel="Coming Soon"
+          icon="returns"
+          message="A live returns & refunds API is not published on the backend yet. Return requests and refund payouts are disabled until server support is available."
+        />
+      )}
 
       <LinearGradient
         colors={['#FFF7CC', '#FFE566', '#FACC15']}
@@ -69,7 +83,9 @@ export default function ReturnsRefundsScreen() {
         </View>
         <Text style={styles.heroTitle}>Need a return?</Text>
         <Text style={styles.heroBody}>
-          Pick products, share clear photos, and submit a refund review — all in a few taps.
+          {UI_PREVIEW_MODE
+            ? 'Pick products, share clear photos, and submit a refund review — all in a few taps.'
+            : 'Review your return requests, eligible delivered orders, and store refund guidelines.'}
         </Text>
         <View style={styles.heroStats}>
           <View style={styles.heroStat}>
@@ -87,13 +103,15 @@ export default function ReturnsRefundsScreen() {
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Your return requests</Text>
         {requested.length === 0 ? (
-          <View style={styles.emptyCard}>
+          <View style={styles.emptyCard} testID="returns-empty">
             <View style={styles.emptyIcon}>
               <AppIcon name="box" color={colors.primaryInk} size={26} />
             </View>
             <Text style={styles.emptyTitle}>No returns yet</Text>
             <Text style={styles.emptyBody}>
-              Delivered orders with product photos will appear here after you request a return.
+              {UI_PREVIEW_MODE
+                ? 'Delivered orders with product photos will appear here after you request a return.'
+                : 'Your return and refund requests will appear here once the live returns API is connected.'}
             </Text>
           </View>
         ) : (
@@ -105,7 +123,20 @@ export default function ReturnsRefundsScreen() {
         <Text style={styles.sectionTitle}>Eligible for return</Text>
         {eligible.length === 0 ? (
           <View style={styles.emptyCard}>
-            <Text style={styles.emptyBody}>No delivered preview orders are eligible right now.</Text>
+            <Text style={styles.emptyBody}>
+              {UI_PREVIEW_MODE
+                ? 'No delivered preview orders are eligible right now.'
+                : 'Online return eligibility requires a published backend returns API (Coming Soon).'}
+            </Text>
+            {!UI_PREVIEW_MODE ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open My Orders"
+                onPress={() => router.push('/orders')}
+                style={({ pressed }) => [styles.ordersBtn, pressed && styles.pressed]}>
+                <Text style={styles.ordersBtnLabel}>View My Orders</Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : (
           eligible.map((order) => (
@@ -136,7 +167,7 @@ export default function ReturnsRefundsScreen() {
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>How refunds work</Text>
         <View style={styles.policyCard}>
-          {POLICY_POINTS.map((point) => (
+          {policyPoints.map((point) => (
             <View key={point} style={styles.policyRow}>
               <View style={styles.policyCheck}>
                 <AppIcon name="check" color={colors.text} size={12} />
@@ -382,6 +413,20 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     color: colors.textSecondary,
     textAlign: 'center',
+  },
+  ordersBtn: {
+    marginTop: 4,
+    minHeight: 40,
+    paddingHorizontal: 16,
+    borderRadius: radii.pill,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ordersBtnLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    color: colors.text,
   },
   statusCard: {
     borderRadius: radii.lg,

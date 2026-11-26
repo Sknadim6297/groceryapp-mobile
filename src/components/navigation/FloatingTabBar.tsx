@@ -2,14 +2,14 @@ import { useEffect, useState } from 'react';
 import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AppIcon, type AppIconName } from '@/components/ui/AppIcon';
-import { colors, fonts } from '@/constants/theme';
+import { colors, fonts, iconSizes, radii, shadow } from '@/constants/theme';
 import { useMockCart } from '@/context/MockCartContext';
 import { profileRoutes } from '@/navigation/profileRoutes';
 
 const tabs = [
   { name: 'home', label: 'Home', icon: 'home', activeIcon: 'homeFocused' },
   { name: 'shop', label: 'Shop', icon: 'shop', activeIcon: 'shop' },
-  { name: 'track', label: 'Track', icon: 'truck', activeIcon: 'truck' },
+  { name: 'track', label: 'Track', icon: 'tracking', activeIcon: 'tracking' },
   { name: 'cart', label: 'Cart', icon: 'cart', activeIcon: 'cart' },
   { name: profileRoutes.tab, label: 'Profile', icon: 'profile', activeIcon: 'profile' },
 ] as const satisfies readonly { name: string; label: string; icon: AppIconName; activeIcon: AppIconName }[];
@@ -49,9 +49,9 @@ export function FloatingTabBar({ state, descriptors, navigateToTab, insets }: Fl
       style={[
         styles.slot,
         {
-          paddingBottom: insets.bottom,
-          paddingLeft: 10 + (insets.left ?? 0),
-          paddingRight: 10 + (insets.right ?? 0),
+          paddingBottom: Math.max(insets.bottom, 6),
+          paddingLeft: 12 + (insets.left ?? 0),
+          paddingRight: 12 + (insets.right ?? 0),
         },
       ]}>
       <View style={styles.menu}>
@@ -75,8 +75,9 @@ export function FloatingTabBar({ state, descriptors, navigateToTab, insets }: Fl
                 <View style={styles.iconSlot}>
                   <AppIcon
                     name={focused ? tab.activeIcon : tab.icon}
-                    color={focused ? colors.primaryInk : colors.text}
-                    size={24}
+                    color={focused ? colors.primaryInk : colors.textSecondary}
+                    size={iconSizes.nav}
+                    strokeWidth={focused ? 2.1 : 1.75}
                   />
                   {count > 0 ? (
                     <View style={styles.badge}>
@@ -84,7 +85,10 @@ export function FloatingTabBar({ state, descriptors, navigateToTab, insets }: Fl
                     </View>
                   ) : null}
                 </View>
-                <Text numberOfLines={1} style={[styles.label, focused ? styles.labelActive : null]}>
+                <Text
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.15}
+                  style={[styles.label, focused ? styles.labelActive : null]}>
                   {label}
                 </Text>
               </View>
@@ -99,23 +103,21 @@ export function FloatingTabBar({ state, descriptors, navigateToTab, insets }: Fl
 const styles = StyleSheet.create({
   slot: {
     backgroundColor: colors.white,
-    paddingTop: 4,
+    paddingTop: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.borderSubtle,
   },
   menu: {
     minHeight: 58,
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderRadius: radii.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderWarm,
     backgroundColor: colors.white,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 4,
     paddingVertical: 4,
-    shadowColor: colors.text,
-    shadowOpacity: 0.08,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 3,
+    ...shadow.card,
   },
   tab: {
     flex: 1,
@@ -129,10 +131,10 @@ const styles = StyleSheet.create({
   item: {
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 2,
-    paddingHorizontal: 8,
+    gap: 3,
+    paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 20,
+    borderRadius: 14,
   },
   itemActive: {
     backgroundColor: colors.softYellow,
@@ -145,14 +147,14 @@ const styles = StyleSheet.create({
   },
   badge: {
     position: 'absolute',
-    top: -6,
-    right: -8,
+    top: -5,
+    right: -7,
     minWidth: 16,
     height: 16,
     borderRadius: 8,
     paddingHorizontal: 3,
     backgroundColor: colors.danger,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: colors.white,
     alignItems: 'center',
     justifyContent: 'center',
@@ -168,7 +170,7 @@ const styles = StyleSheet.create({
     fontFamily: fonts.medium,
     fontSize: 11,
     lineHeight: 14,
-    color: colors.text,
+    color: colors.textSecondary,
     textAlign: 'center',
   },
   labelActive: {

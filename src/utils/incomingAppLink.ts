@@ -14,7 +14,10 @@ const BLOCKED_SPLASH_PATHS = new Set([
   'intro',
   'login',
   'otp',
-  'uilab',
+  // Muted account surfaces (wallet / invite / saved cards).
+  'wallet',
+  'invite',
+  'my-payment',
 ]);
 
 /**

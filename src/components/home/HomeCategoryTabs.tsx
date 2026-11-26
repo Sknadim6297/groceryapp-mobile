@@ -1,6 +1,6 @@
 import type { ImageSource } from 'expo-image';
 import { router } from 'expo-router';
-import { memo, useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -11,9 +11,10 @@ import {
 } from 'react-native';
 
 import { CatalogImage } from '@/components/home/CatalogImage';
-import { SoftIcon } from '@/components/ui/SoftIcon';
+import { SectionHeader } from '@/components/home/SectionHeader';
+import { AppIcon } from '@/components/ui/AppIcon';
 import { HOME_ALL_CATEGORY } from '@/constants/homeCatalogBrowse';
-import { colors, fonts } from '@/constants/theme';
+import { colors, fonts, homeLayout, iconSizes, radii, shadow } from '@/constants/theme';
 import { useCatalog } from '@/context/CatalogContext';
 import { useOptionalHomeCatalogBrowse } from '@/context/HomeCatalogBrowseContext';
 import { listVisibleHomeShoppingShortcuts } from '@/data/shoppingCollections';
@@ -21,13 +22,8 @@ import { mergeRemoteCategoriesIntoTree } from '@/services/catalogMetaApi';
 import type { LiveCategoryParent } from '@/types/category';
 import type { ShoppingCollectionId } from '@/types/shoppingCollection';
 import { enrichLiveCategoryTreePresentation } from '@/utils/catalogPresentationAssets';
+import { contentColumnWidth } from '@/utils/contentWidth';
 import { deriveLiveCategoryTree } from '@/utils/liveCatalogMeta';
-
-const INK = '#171717';
-
-type HorizontalScroller = {
-  scrollTo: (options: { x?: number; y?: number; animated?: boolean }) => void;
-};
 
 /** Curated collage art for demo shopping shortcuts (local assets only). */
 const IMAGE_BY_COLLECTION: Record<ShoppingCollectionId, ImageSource> = {
@@ -46,15 +42,13 @@ type TabItem = {
 };
 
 /**
- * Home header main-category strip (reference: horizontal tall pills).
- * Live: select a category → subcategory grid updates below (no navigation).
+ * Compact horizontal Shop by Category strip (scroll, never wraps to a second row).
  */
 export function HomeCategoryTabs() {
   const { width } = useWindowDimensions();
+  const contentWidth = contentColumnWidth(width);
   const { liveEnabled, products, remoteCategories } = useCatalog();
   const browse = useOptionalHomeCatalogBrowse();
-  const scrollerRef = useRef<HorizontalScroller | null>(null);
-  const tabOffsets = useRef<Record<string, number>>({});
 
   const liveParents = useMemo(() => {
     if (!liveEnabled) {
@@ -81,11 +75,11 @@ export function HomeCategoryTabs() {
   }, [liveParents]);
 
   const demoTabs = listVisibleHomeShoppingShortcuts();
-  const compact = width < 360;
-  const tabWidth = compact ? 64 : 72;
+  const compact = contentWidth < 360;
+  const tileWidth = compact ? 64 : 70;
   const selectedId = browse?.selectedCategory?.id ?? null;
 
-  // Default to All so the shop-by-category grid appears immediately.
+  // Default to All so the discovery strip appears immediately.
   useEffect(() => {
     if (!liveEnabled || !browse || liveTabs.length === 0) {
       return;
@@ -99,22 +93,10 @@ export function HomeCategoryTabs() {
     browse.selectCategory({ id: HOME_ALL_CATEGORY.id, name: HOME_ALL_CATEGORY.name });
   }, [browse, liveEnabled, liveTabs]);
 
-  // Keep the selected chip in view when switching.
-  useEffect(() => {
-    if (!selectedId) {
-      return;
-    }
-    const x = tabOffsets.current[selectedId];
-    if (typeof x !== 'number') {
-      return;
-    }
-    scrollerRef.current?.scrollTo({ x: Math.max(0, x - 24), animated: true });
-  }, [selectedId]);
-
   function selectLiveTab(tab: TabItem) {
     if (!browse) {
       if (!tab.isAll) {
-        router.push({ pathname: '/category/[id]', params: { id: tab.id } });
+        router.push({ pathname: '/shop', params: { category: tab.id, parent: tab.name } });
       }
       return;
     }
@@ -128,132 +110,184 @@ export function HomeCategoryTabs() {
     });
   }
 
-  function onTabLayout(id: string, x: number) {
-    tabOffsets.current[id] = x;
-  }
-
   if (liveEnabled) {
     if (liveTabs.length === 0) {
       return null;
     }
+
     return (
-      <View style={styles.strip}>
+      <View style={styles.section}>
+        <View style={styles.headerPad}>
+          <SectionHeader title="Shop by Category" actionLabel="See all" />
+        </View>
         <ScrollView
-          ref={(node) => {
-            scrollerRef.current = node;
-          }}
           horizontal
           showsHorizontalScrollIndicator={false}
           nestedScrollEnabled
-          style={styles.scroller}
-          contentContainerStyle={styles.row}>
-          {liveTabs.map((tab) => {
-            const selected = tab.id === selectedId;
-            return (
-              <CategoryPill
-                key={tab.id}
-                tab={tab}
-                selected={selected}
-                width={tabWidth}
-                compact={compact}
-                onPress={() => selectLiveTab(tab)}
-                onLayoutX={(x) => onTabLayout(tab.id, x)}
-              />
-            );
-          })}
+          contentContainerStyle={styles.row}
+          decelerationRate="fast">
+          {liveTabs.map((tab) => (
+            <CategoryTile
+              key={tab.id}
+              tab={tab}
+              selected={tab.id === selectedId}
+              width={tileWidth}
+              compact={compact}
+              onPress={() => selectLiveTab(tab)}
+            />
+          ))}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="More categories"
+            onPress={() => router.push('/shop')}
+            style={({ pressed }) => [
+              styles.tile,
+              { width: tileWidth },
+              pressed && styles.pressed,
+            ]}>
+            <View style={[styles.iconBox, styles.moreBox, compact && styles.iconBoxCompact]}>
+              <AppIcon name="categories" color={colors.primaryInk} size={compact ? 18 : 20} />
+            </View>
+            <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.15}
+              style={[styles.label, compact && styles.labelCompact]}>
+              More
+            </Text>
+          </Pressable>
         </ScrollView>
       </View>
     );
   }
 
   return (
-    <View style={styles.strip}>
+    <View style={styles.section}>
+      <View style={styles.headerPad}>
+        <SectionHeader title="Shop by Category" actionLabel="See all" />
+      </View>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
         nestedScrollEnabled
-        style={styles.scroller}
-        contentContainerStyle={styles.row}>
+        contentContainerStyle={styles.row}
+        decelerationRate="fast">
         {demoTabs.map((tab) => (
           <Pressable
             key={tab.id}
             accessibilityRole="button"
             accessibilityLabel={tab.badgeLabel ? `${tab.title}. ${tab.badgeLabel}` : tab.title}
             onPress={() => openCollection(tab.id)}
-            style={[styles.pill, { width: tabWidth }]}
+            style={({ pressed }) => [
+              styles.tile,
+              { width: tileWidth },
+              pressed && styles.pressed,
+            ]}
             testID={`home-shortcut-${tab.id}`}>
-            <View style={styles.pillInner}>
+            <View style={[styles.iconBox, compact && styles.iconBoxCompact]}>
+              <CatalogImage
+                source={IMAGE_BY_COLLECTION[tab.id]}
+                label={shortcutLabel(tab.id)}
+                style={styles.imageFill}
+                contentFit="cover"
+              />
               {tab.badgeLabel ? (
                 <View style={styles.badge}>
                   <Text style={styles.badgeText}>{tab.badgeLabel}</Text>
                 </View>
               ) : null}
-              <View style={[styles.iconWrap, compact && styles.iconWrapCompact]}>
-                <CatalogImage
-                  source={IMAGE_BY_COLLECTION[tab.id]}
-                  label={shortcutLabel(tab.id)}
-                  style={styles.imageFill}
-                  contentFit="contain"
-                />
-              </View>
-              <Text numberOfLines={2} style={[styles.label, compact && styles.labelCompact]}>
-                {shortcutLabel(tab.id)}
-              </Text>
             </View>
+            <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.15}
+              style={[styles.label, compact && styles.labelCompact]}>
+              {shortcutLabel(tab.id)}
+            </Text>
           </Pressable>
         ))}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="More categories"
+          onPress={() => router.push('/shop')}
+          style={({ pressed }) => [
+            styles.tile,
+            { width: tileWidth },
+            pressed && styles.pressed,
+          ]}>
+          <View style={[styles.iconBox, styles.moreBox, compact && styles.iconBoxCompact]}>
+            <AppIcon name="categories" color={colors.primaryInk} size={iconSizes.action - 2} />
+          </View>
+          <Text
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.15}
+            style={[styles.label, compact && styles.labelCompact]}>
+            More
+          </Text>
+        </Pressable>
       </ScrollView>
     </View>
   );
 }
 
-type CategoryPillProps = {
+type CategoryTileProps = {
   tab: TabItem;
   selected: boolean;
   width: number;
   compact: boolean;
   onPress: () => void;
-  onLayoutX: (x: number) => void;
 };
 
-const CategoryPill = memo(function CategoryPill({
+const CategoryTile = memo(function CategoryTile({
   tab,
   selected,
   width,
   compact,
   onPress,
-  onLayoutX,
-}: CategoryPillProps) {
+}: CategoryTileProps) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ selected }}
       accessibilityLabel={tab.name}
       onPress={onPress}
-      onLayout={(event) => onLayoutX(event.nativeEvent.layout.x)}
-      style={[styles.pill, { width }, selected ? styles.pillSelected : styles.pillIdle]}
+      style={({ pressed }) => [styles.tile, { width }, pressed && styles.pressed]}
       testID={`home-category-${tab.id}`}>
-      <View style={styles.pillInner}>
-        <View style={[styles.iconWrap, compact && styles.iconWrapCompact]}>
-          {tab.isAll ? (
-            <SoftIcon name="grid" size={compact ? 22 : 24} />
-          ) : tab.image && hasUsableImage(tab.image) ? (
-            <CatalogImage
-              source={tab.image}
-              label={tab.name}
-              style={styles.imageFill}
-              contentFit="contain"
-            />
-          ) : (
-            <SoftIcon name="box" size={compact ? 22 : 24} />
-          )}
-        </View>
-        <Text
-          numberOfLines={2}
-          style={[styles.label, compact && styles.labelCompact, selected && styles.labelSelected]}>
-          {tab.name}
-        </Text>
+      <View
+        style={[
+          styles.iconBox,
+          compact && styles.iconBoxCompact,
+          selected && styles.iconBoxSelected,
+        ]}>
+        {tab.isAll ? (
+          <AppIcon
+            name="categories"
+            color={selected ? colors.primaryInk : colors.text}
+            size={compact ? 18 : 20}
+          />
+        ) : tab.image && hasUsableImage(tab.image) ? (
+          <CatalogImage
+            source={tab.image}
+            label={tab.name}
+            style={styles.imageFill}
+            contentFit="contain"
+          />
+        ) : (
+          <AppIcon
+            name="orders"
+            color={selected ? colors.primaryInk : colors.textSecondary}
+            size={compact ? 18 : 20}
+          />
+        )}
       </View>
+      <Text
+        numberOfLines={1}
+        maxFontSizeMultiplier={1.15}
+        style={[
+          styles.label,
+          compact && styles.labelCompact,
+          selected && styles.labelSelected,
+        ]}>
+        {tab.name}
+      </Text>
     </Pressable>
   );
 });
@@ -281,7 +315,7 @@ function shortcutLabel(id: ShoppingCollectionId): string {
     case 'fresh':
       return 'Fresh';
     case 'diwali':
-      return 'Diwali';
+      return 'Festive';
     case 'electronics':
       return 'Electronics';
     case 'organic':
@@ -292,89 +326,86 @@ function shortcutLabel(id: ShoppingCollectionId): string {
 }
 
 const styles = StyleSheet.create({
-  strip: {
-    marginTop: 2,
-    backgroundColor: colors.cream,
-    paddingTop: 6,
-    paddingBottom: 0,
-  },
-  scroller: {
-    flexGrow: 0,
-  },
-  row: {
-    paddingLeft: 10,
-    paddingRight: 12,
-    alignItems: 'stretch',
+  section: {
+    marginTop: 14,
     gap: 8,
   },
-  pill: {
-    borderTopLeftRadius: 14,
-    borderTopRightRadius: 14,
-    borderBottomLeftRadius: 0,
-    borderBottomRightRadius: 0,
-    overflow: 'hidden',
+  headerPad: {
+    paddingHorizontal: homeLayout.gutter,
   },
-  pillIdle: {
-    backgroundColor: 'rgba(234, 179, 8, 0.12)',
+  row: {
+    paddingHorizontal: homeLayout.gutter,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    paddingRight: homeLayout.gutter + 4,
   },
-  pillSelected: {
-    backgroundColor: colors.warmBackground,
-  },
-  pillInner: {
+  tile: {
     alignItems: 'center',
-    paddingTop: 10,
-    paddingBottom: 8,
-    paddingHorizontal: 4,
-    minHeight: 78,
+    gap: 4,
   },
-  iconWrap: {
-    width: 44,
-    height: 44,
+  pressed: {
+    opacity: 0.78,
+  },
+  iconBox: {
+    width: '100%',
+    aspectRatio: 1,
     borderRadius: 12,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
+    padding: 6,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
-    backgroundColor: colors.white,
+    ...shadow.soft,
   },
-  iconWrapCompact: {
-    width: 40,
-    height: 40,
+  iconBoxCompact: {
+    padding: 5,
     borderRadius: 10,
+  },
+  iconBoxSelected: {
+    backgroundColor: colors.softYellow,
+    borderColor: colors.primaryDark,
+    borderWidth: 1.5,
+  },
+  moreBox: {
+    backgroundColor: colors.softYellow,
   },
   imageFill: {
     width: '100%',
     height: '100%',
+    borderRadius: 8,
   },
   badge: {
     position: 'absolute',
-    top: 4,
-    zIndex: 2,
+    bottom: 3,
     alignSelf: 'center',
-    backgroundColor: INK,
-    borderRadius: 5,
+    backgroundColor: colors.ink,
+    borderRadius: 4,
     paddingHorizontal: 4,
     paddingVertical: 1,
   },
   badgeText: {
-    fontFamily: fonts.semibold,
+    fontFamily: fonts.bold,
     fontSize: 7,
     lineHeight: 9,
     color: colors.white,
   },
   label: {
-    marginTop: 6,
-    fontFamily: fonts.semibold,
+    fontFamily: fonts.medium,
     fontSize: 11,
-    lineHeight: 13,
-    color: INK,
+    lineHeight: 14,
+    color: colors.text,
     textAlign: 'center',
     width: '100%',
   },
   labelCompact: {
     fontSize: 10,
-    lineHeight: 12,
+    lineHeight: 13,
   },
   labelSelected: {
+    fontFamily: fonts.bold,
     color: colors.primaryInk,
   },
 });

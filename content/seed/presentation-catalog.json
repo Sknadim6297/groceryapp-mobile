@@ -615,10 +615,10 @@
   "banners": [
     {
       "id": "pres-banner-fresh-groceries",
-      "title": "Fresh Groceries",
-      "subtitle": "Staples and daily cooking needs from this store",
-      "imageAsset": "assets/images/home/banner-produce.jpg",
-      "ctaLabel": "Browse",
+      "title": "Fresh Fruits & Vegetables",
+      "subtitle": "Farm fresh · Handpicked · Hygienic",
+      "imageAsset": "assets/images/home/banners/banner-fresh-produce.jpg",
+      "ctaLabel": "Shop Fresh",
       "targetType": "field",
       "targetId": "pres-field-groceries-food",
       "sortOrder": 10,
@@ -627,39 +627,39 @@
     },
     {
       "id": "pres-banner-daily-essentials",
-      "title": "Daily Essentials",
-      "subtitle": "Household and pantry picks for everyday shopping",
-      "imageAsset": "assets/images/home/household.jpg",
-      "ctaLabel": "Explore",
+      "title": "Dairy & Breakfast",
+      "subtitle": "Milk, eggs and morning essentials",
+      "imageAsset": "assets/images/home/banners/banner-dairy-essentials.jpg",
+      "ctaLabel": "Browse",
       "targetType": "field",
       "targetId": "pres-field-household-essentials",
       "sortOrder": 20,
       "active": true,
-      "tone": "green"
+      "tone": "cream"
     },
     {
       "id": "pres-banner-household-care",
-      "title": "Household Care",
-      "subtitle": "Cleaners and home care categories",
-      "imageAsset": "assets/images/home/cleaning.jpg",
-      "ctaLabel": "Shop",
+      "title": "Pantry Staples",
+      "subtitle": "Rice, dals, spices and cooking oils",
+      "imageAsset": "assets/images/home/banners/banner-pantry-staples.jpg",
+      "ctaLabel": "Shop Pantry",
       "targetType": "field",
       "targetId": "pres-field-household-essentials",
       "sortOrder": 30,
       "active": true,
-      "tone": "mint"
+      "tone": "green"
     },
     {
       "id": "pres-banner-snacks-beverages",
       "title": "Snacks & Beverages",
-      "subtitle": "Tea, drinks, chips and instant foods",
-      "imageAsset": "assets/images/home/snacks-drinks.jpg",
-      "ctaLabel": "Browse",
+      "subtitle": "Tea, drinks and light bites",
+      "imageAsset": "assets/images/home/banners/banner-snacks-drinks.jpg",
+      "ctaLabel": "Explore",
       "targetType": "field",
       "targetId": "pres-field-snacks-beverages",
       "sortOrder": 40,
       "active": true,
-      "tone": "cream"
+      "tone": "mint"
     },
     {
       "id": "pres-banner-beauty-personal-care",
@@ -670,7 +670,7 @@
       "targetType": "field",
       "targetId": "pres-field-beauty-personal-care",
       "sortOrder": 50,
-      "active": true,
+      "active": false,
       "tone": "violet"
     }
   ]

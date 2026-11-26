@@ -1,7 +1,14 @@
-import { LinearGradient } from 'expo-linear-gradient';
 import { Redirect, router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CatalogImage } from '@/components/home/CatalogImage';
@@ -15,13 +22,14 @@ import { useToast } from '@/components/ui/AppToast';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
+import { useCatalog } from '@/context/CatalogContext';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
 import { canCancelOrderStatus } from '@/data/orderCancelReasons';
 import { canReturnOrderStatus } from '@/data/orderReturnReasons';
-import { useCatalog } from '@/context/CatalogContext';
 import { findPastOrder } from '@/data/pastOrders';
 import { profileRoutes } from '@/navigation/profileRoutes';
-import { canUseDevelopmentHome } from '@/services/devOtp';
+import { canUseDevelopmentHome, isDevOtpEnabled } from '@/services/devOtp';
+import { fetchOrderDetails, type RemoteOrderSummary } from '@/services/ordersApi';
 import type { SimulatedOrder } from '@/types/order';
 import { formatRupee } from '@/utils/cartBill';
 import {
@@ -51,15 +59,92 @@ export default function OrderDetailScreen() {
   const { id } = useLocalSearchParams<{ id?: string | string[] }>();
   const orderId = firstParam(id)?.trim() ?? '';
   const previewOrder = findOrder(orderId);
-  const liveOrder = orderId ? findPastOrder(orderId) : null;
-  const order = (previewOrder ?? liveOrder) as SimulatedOrder | null;
+  const liveStubOrder = orderId ? findPastOrder(orderId) : null;
+
+  const [remoteOrder, setRemoteOrder] = useState<RemoteOrderSummary | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [notFoundMessage, setNotFoundMessage] = useState<string | null>(null);
+
+  const canQueryLive = Boolean(orderId && !isDevOtpEnabled() && (session || canUseDevelopmentHome(devSession)));
+
+  const loadOrder = useCallback(
+    async (options?: { refresh?: boolean; signal?: AbortSignal }) => {
+      if (!canQueryLive) {
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
+      if (options?.refresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setErrorMessage(null);
+      setNotFoundMessage(null);
+      try {
+        const result = await fetchOrderDetails(orderId, { signal: options?.signal });
+        if (options?.signal?.aborted) {
+          return;
+        }
+        if (result.kind === 'ready') {
+          setRemoteOrder(result.order);
+        } else if (result.kind === 'not-found') {
+          setRemoteOrder(null);
+          setNotFoundMessage(result.message);
+        } else {
+          setErrorMessage(result.message);
+        }
+      } finally {
+        if (!options?.signal?.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [canQueryLive, orderId],
+  );
+
+  useEffect(() => {
+    if (!hydrated || !canQueryLive) {
+      return;
+    }
+    let active = true;
+    const controller = new AbortController();
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadOrder({ signal: controller.signal });
+      }
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [canQueryLive, hydrated, loadOrder]);
+
+  const order = useMemo<(RemoteOrderSummary | SimulatedOrder) | null>(() => {
+    if (remoteOrder && previewOrder) {
+      return {
+        ...previewOrder,
+        ...remoteOrder,
+        items: remoteOrder.items.length > 0 ? remoteOrder.items : previewOrder.items,
+        addressLine: remoteOrder.addressLine || previewOrder.addressLine,
+        addressTitle: remoteOrder.addressTitle || previewOrder.addressTitle,
+        totalAmount: remoteOrder.totalAmount ?? previewOrder.totalAmount,
+        paymentLabel: remoteOrder.paymentLabel ?? previewOrder.paymentLabel,
+      };
+    }
+    return remoteOrder ?? (previewOrder ?? (liveStubOrder as SimulatedOrder | null));
+  }, [liveStubOrder, previewOrder, remoteOrder]);
+
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [returnOpen, setReturnOpen] = useState(false);
   const [returning, setReturning] = useState(false);
-  const canCancel = Boolean(order && canCancelOrderStatus(order.status) && previewOrder);
+  const canCancel = Boolean(order && canCancelOrderStatus(order.status) && previewOrder && !remoteOrder);
   const canReturn = Boolean(
-    order && previewOrder && canReturnOrderStatus(order.status, previewOrder.returnRequested),
+    order && previewOrder && !remoteOrder && canReturnOrderStatus(order.status, previewOrder.returnRequested),
   );
 
   if (!hydrated) {
@@ -73,31 +158,66 @@ export default function OrderDetailScreen() {
   const pill = order ? statusPillColors(order.status) : null;
   const statusIcon = order ? orderStatusIcon(order.status) : 'box';
   const active = order ? isActiveOrder(order) : false;
+  const remoteFields = remoteOrder ?? (order as RemoteOrderSummary | null);
 
   return (
     <View style={styles.screen}>
       <AppScreenHeader title="Order details" fallbackHref="/orders" />
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 28) }]}
+        refreshControl={
+          canQueryLive ? (
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => void loadOrder({ refresh: true })}
+              tintColor={colors.primaryInk}
+            />
+          ) : undefined
+        }
         showsVerticalScrollIndicator={false}>
-        {!order ? (
+        {!order && loading ? (
           <View style={styles.card}>
-            <Text style={styles.heading}>Order not available</Text>
-            <Text style={styles.body}>
-              {UI_PREVIEW_MODE
-                ? 'This demo order id was not found in the preview session.'
-                : 'This order is not in the store service yet. No sample order was added.'}
+            <ActivityIndicator color={colors.primaryInk} />
+            <Text style={styles.body}>Fetching order details from the store…</Text>
+          </View>
+        ) : !order ? (
+          <View style={styles.card}>
+            <Text style={styles.heading}>
+              {errorMessage ? 'Could not load order details' : 'Order not available'}
             </Text>
+            <Text style={styles.body}>
+              {errorMessage
+                ? errorMessage
+                : notFoundMessage
+                  ? notFoundMessage
+                  : UI_PREVIEW_MODE
+                    ? 'This demo order id was not found in the preview session.'
+                    : 'No matching order was returned by GetOrderDetails.'}
+            </Text>
+            {errorMessage ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Retry loading order details"
+                onPress={() => void loadOrder()}
+                style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}>
+                <Text style={styles.retryLabel}>Retry</Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : (
           <>
-            {UI_PREVIEW_MODE ? <DemoBanner /> : null}
+            {UI_PREVIEW_MODE && previewOrder && !remoteOrder ? <DemoBanner /> : null}
+            {errorMessage ? (
+              <View style={styles.inlineNotice}>
+                <AppIcon name="info" color={colors.primaryInk} size={16} />
+                <Text style={styles.inlineNoticeText}>{errorMessage}</Text>
+                <Pressable onPress={() => void loadOrder({ refresh: true })} hitSlop={8}>
+                  <Text style={styles.inlineRetry}>Retry</Text>
+                </Pressable>
+              </View>
+            ) : null}
 
-            <LinearGradient
-              colors={['#FFFBEB', '#FEF3C7', '#FDE68A']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={styles.heroCard}>
+            <View style={styles.heroCard}>
               <View style={styles.heroTop}>
                 <View style={[styles.heroIcon, pill ? { backgroundColor: pill.background } : null]}>
                   <AppIcon name={statusIcon} color={pill?.text ?? colors.primaryInk} size={22} />
@@ -106,15 +226,14 @@ export default function OrderDetailScreen() {
                   <Text style={styles.orderId}>#{order.id}</Text>
                   <Text style={styles.meta}>Placed on {order.placedAtLabel}</Text>
                 </View>
+                {pill ? (
+                  <View style={[styles.statusPill, { backgroundColor: pill.background, borderColor: pill.border }]}>
+                    <Text style={[styles.statusPillLabel, { color: pill.text }]}>
+                      {orderStatusLabel[order.status]}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
-
-              {pill ? (
-                <View style={[styles.statusPill, { backgroundColor: pill.background, borderColor: pill.border }]}>
-                  <Text style={[styles.statusPillLabel, { color: pill.text }]}>
-                    {orderStatusLabel[order.status]}
-                  </Text>
-                </View>
-              ) : null}
 
               {order.statusDetail ? <Text style={styles.statusDetail}>{order.statusDetail}</Text> : null}
 
@@ -144,24 +263,53 @@ export default function OrderDetailScreen() {
                   <Text style={styles.heroStatLabel}>Total</Text>
                 </View>
               </View>
-            </LinearGradient>
+            </View>
 
-            <Text style={styles.section}>Items</Text>
             <View style={styles.card}>
+              <View style={styles.sectionHead}>
+                <View style={styles.sectionIcon}>
+                  <AppIcon name="basket" color={colors.primaryInk} size={18} />
+                </View>
+                <View style={styles.sectionCopy}>
+                  <Text style={styles.heading}>Items</Text>
+                  <Text style={styles.meta}>
+                    {orderItemCount(order)} {orderItemCount(order) === 1 ? 'item' : 'items'} in this order
+                  </Text>
+                </View>
+              </View>
               {order.items.length === 0 ? <Text style={styles.body}>No items were included with this order.</Text> : null}
               {order.items.map((item, index) => {
                 const product = findProduct(item.id);
+                const serverLineTotal =
+                  'totalPrice' in item && typeof item.totalPrice === 'number' && Number.isFinite(item.totalPrice)
+                    ? item.totalPrice
+                    : 'unitPrice' in item && typeof item.unitPrice === 'number' && Number.isFinite(item.unitPrice)
+                      ? item.unitPrice * item.quantity
+                      : null;
                 const lineTotal =
-                  product && Number.isFinite(product.price) ? product.price * item.quantity : null;
+                  serverLineTotal ??
+                  (product && Number.isFinite(product.price) ? product.price * item.quantity : null);
                 return (
-                  <View
-                    key={`${item.id}-${item.name}`}
-                    style={[styles.line, index > 0 ? styles.lineBorder : null]}>
+                  <Pressable
+                    key={`${item.id}-${item.name}-${index}`}
+                    accessibilityRole={product ? 'button' : 'text'}
+                    accessibilityLabel={product ? `Open ${item.name}` : item.name}
+                    disabled={!product}
+                    onPress={() => {
+                      if (product) {
+                        router.push({ pathname: '/product/[id]', params: { id: product.id } });
+                      }
+                    }}
+                    style={({ pressed }) => [
+                      styles.line,
+                      index > 0 ? styles.lineBorder : null,
+                      pressed && product && styles.pressed,
+                    ]}>
                     <View style={styles.thumb}>
                       {product ? (
                         <CatalogImage source={product.image} style={styles.thumbImage} contentFit="cover" />
                       ) : (
-                        <Text style={styles.thumbFallback}>?</Text>
+                        <Text style={styles.thumbFallback}>{item.name.slice(0, 1).toUpperCase() || '?'}</Text>
                       )}
                     </View>
                     <View style={styles.lineCopy}>
@@ -176,35 +324,57 @@ export default function OrderDetailScreen() {
                     <Text style={styles.linePrice}>
                       {lineTotal != null ? formatRupee(lineTotal) : '—'}
                     </Text>
-                  </View>
+                  </Pressable>
                 );
               })}
             </View>
 
-            <Text style={styles.section}>Delivery address</Text>
             <View style={styles.card}>
-              <View style={styles.addressRow}>
-                <View style={styles.addressIcon}>
+              <View style={styles.sectionHead}>
+                <View style={styles.sectionIcon}>
                   <AppIcon name="stores" color={colors.primaryInk} size={18} />
                 </View>
-                <View style={styles.addressCopy}>
-                  <Text style={styles.heading}>{order.addressTitle || 'Delivery'}</Text>
-                  <Text style={styles.body}>{order.addressLine || 'Address was not included.'}</Text>
+                <View style={styles.sectionCopy}>
+                  <Text style={styles.heading}>Delivery address</Text>
+                  <Text style={styles.meta}>{order.addressTitle || 'Delivery location'}</Text>
                 </View>
               </View>
+              <Text style={styles.body}>{order.addressLine || 'Address was not included.'}</Text>
             </View>
 
-            <Text style={styles.section}>Payment</Text>
             <View style={styles.card}>
-              <View style={styles.paymentRow}>
-                <AppIcon name="card" color={colors.primaryInk} size={18} />
-                <Text style={styles.body}>
-                  {'paymentLabel' in order && order.paymentLabel
-                    ? order.paymentLabel
-                    : 'Payment method not published'}
-                </Text>
+              <View style={styles.sectionHead}>
+                <View style={styles.sectionIcon}>
+                  <AppIcon name="card" color={colors.primaryInk} size={18} />
+                </View>
+                <View style={styles.sectionCopy}>
+                  <Text style={styles.heading}>Bill details</Text>
+                  <Text style={styles.meta}>
+                    {'paymentLabel' in order && order.paymentLabel
+                      ? order.paymentLabel
+                      : 'Payment method not published'}
+                  </Text>
+                </View>
               </View>
-              <View style={styles.billRow}>
+              {remoteFields?.subtotal != null ? (
+                <View style={styles.subRow}>
+                  <Text style={styles.meta}>Subtotal</Text>
+                  <Text style={styles.meta}>{formatRupee(remoteFields.subtotal)}</Text>
+                </View>
+              ) : null}
+              {remoteFields?.deliveryCharge != null ? (
+                <View style={styles.subRow}>
+                  <Text style={styles.meta}>Delivery charge</Text>
+                  <Text style={styles.meta}>{formatRupee(remoteFields.deliveryCharge)}</Text>
+                </View>
+              ) : null}
+              {remoteFields?.discountAmount != null && remoteFields.discountAmount > 0 ? (
+                <View style={styles.subRow}>
+                  <Text style={styles.meta}>Discount</Text>
+                  <Text style={styles.meta}>−{formatRupee(remoteFields.discountAmount)}</Text>
+                </View>
+              ) : null}
+              <View style={styles.grandTotal}>
                 <Text style={styles.heading}>Order total</Text>
                 <Text style={styles.totalValue}>
                   {typeof order.totalAmount === 'number'
@@ -214,15 +384,21 @@ export default function OrderDetailScreen() {
                       : '—'}
                 </Text>
               </View>
-              <Text style={styles.note}>
-                {UI_PREVIEW_MODE
-                  ? 'Bill figures are demo display values — not a store receipt.'
-                  : 'Order totals stay unavailable until a live order API is connected.'}
-              </Text>
+              {UI_PREVIEW_MODE && previewOrder && !remoteOrder ? (
+                <Text style={styles.note}>Bill figures are demo display values — not a store receipt.</Text>
+              ) : null}
             </View>
 
-            <Text style={styles.section}>Delivery progress</Text>
             <View style={styles.card}>
+              <View style={styles.sectionHead}>
+                <View style={styles.sectionIcon}>
+                  <AppIcon name="truck" color={colors.primaryInk} size={18} />
+                </View>
+                <View style={styles.sectionCopy}>
+                  <Text style={styles.heading}>Delivery progress</Text>
+                  <Text style={styles.meta}>Live status updates as your order moves</Text>
+                </View>
+              </View>
               <OrderTimeline steps={buildOrderTimeline(order)} />
             </View>
 
@@ -347,26 +523,18 @@ const styles = StyleSheet.create({
     backgroundColor: colors.warmBackground,
   },
   content: {
-    padding: homeLayout.gutter,
+    paddingHorizontal: homeLayout.gutter,
+    paddingTop: space.sm,
     gap: 12,
     maxWidth: homeLayout.maxWidth,
     width: '100%',
     alignSelf: 'center',
   },
-  section: {
-    marginTop: 6,
-    fontFamily: fonts.bold,
-    fontSize: 15,
-    lineHeight: 20,
-    color: colors.text,
-  },
   heroCard: {
-    borderRadius: radii.sheet,
-    padding: space.lg,
+    backgroundColor: colors.white,
+    borderRadius: radii.md,
+    padding: 14,
     gap: 12,
-    borderWidth: 1,
-    borderColor: '#FDE68A',
-    overflow: 'hidden',
     ...shadow.soft,
   },
   heroTop: {
@@ -377,10 +545,10 @@ const styles = StyleSheet.create({
   heroIcon: {
     width: 48,
     height: 48,
-    borderRadius: 16,
+    borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.softYellow,
+    backgroundColor: colors.iconBadge,
   },
   heroCopy: {
     flex: 1,
@@ -389,21 +557,20 @@ const styles = StyleSheet.create({
   },
   orderId: {
     fontFamily: fonts.bold,
-    fontSize: 20,
-    lineHeight: 26,
+    fontSize: 18,
+    lineHeight: 24,
     color: colors.text,
   },
   statusPill: {
-    alignSelf: 'flex-start',
-    borderRadius: 999,
+    borderRadius: radii.pill,
     borderWidth: 1,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 5,
   },
   statusPillLabel: {
     fontFamily: fonts.bold,
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: 11,
+    lineHeight: 14,
   },
   statusDetail: {
     fontFamily: fonts.medium,
@@ -415,7 +582,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: 'rgba(255,255,255,0.72)',
+    backgroundColor: colors.softYellow,
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -428,10 +595,9 @@ const styles = StyleSheet.create({
     color: colors.primaryInk,
   },
   heroStats: {
-    marginTop: 4,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.78)',
+    backgroundColor: colors.softBackground,
     borderRadius: radii.md,
     paddingVertical: 12,
   },
@@ -459,16 +625,33 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: colors.white,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
-    padding: space.md,
-    gap: 8,
+    borderRadius: radii.md,
+    padding: 14,
+    gap: 10,
     ...shadow.soft,
+  },
+  sectionHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  sectionIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.iconBadge,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sectionCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 1,
   },
   heading: {
     fontFamily: fonts.bold,
     fontSize: 15,
+    lineHeight: 20,
     color: colors.text,
   },
   body: {
@@ -479,8 +662,8 @@ const styles = StyleSheet.create({
   },
   meta: {
     fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 12,
+    lineHeight: 16,
     color: colors.textSecondary,
   },
   note: {
@@ -488,6 +671,42 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 16,
     color: colors.textSecondary,
+  },
+  inlineNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: radii.md,
+    backgroundColor: colors.softYellow,
+  },
+  inlineNoticeText: {
+    flex: 1,
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.text,
+  },
+  inlineRetry: {
+    fontFamily: fonts.bold,
+    fontSize: 12,
+    color: colors.primaryInk,
+  },
+  retryButton: {
+    alignSelf: 'flex-start',
+    marginTop: 6,
+    minHeight: 40,
+    paddingHorizontal: 18,
+    borderRadius: radii.pill,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  retryLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 14,
+    color: colors.text,
   },
   line: {
     flexDirection: 'row',
@@ -531,35 +750,18 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.text,
   },
-  addressRow: {
-    flexDirection: 'row',
-    gap: 12,
-    alignItems: 'flex-start',
-  },
-  addressIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    backgroundColor: colors.softYellow,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  addressCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 4,
-  },
-  paymentRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  billRow: {
+  subRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 12,
-    marginTop: 4,
+  },
+  grandTotal: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 2,
     paddingTop: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
@@ -571,7 +773,7 @@ const styles = StyleSheet.create({
   },
   trackButton: {
     minHeight: 52,
-    borderRadius: radii.pill,
+    borderRadius: radii.md,
     backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
@@ -595,9 +797,9 @@ const styles = StyleSheet.create({
   },
   secondaryButton: {
     minHeight: 52,
-    borderRadius: radii.pill,
-    borderWidth: 1.5,
-    borderColor: colors.primaryDark,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
     backgroundColor: colors.white,
     alignItems: 'center',
     justifyContent: 'center',
@@ -610,7 +812,7 @@ const styles = StyleSheet.create({
   },
   cancelOutline: {
     minHeight: 52,
-    borderRadius: radii.pill,
+    borderRadius: radii.md,
     borderWidth: 1.5,
     borderColor: colors.danger,
     backgroundColor: colors.white,
@@ -625,9 +827,9 @@ const styles = StyleSheet.create({
   },
   returnOutline: {
     minHeight: 52,
-    borderRadius: radii.pill,
-    borderWidth: 1.5,
-    borderColor: colors.primaryDark,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
     backgroundColor: colors.softYellow,
     alignItems: 'center',
     justifyContent: 'center',
@@ -641,7 +843,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   returnNote: {
-    borderRadius: 14,
+    borderRadius: radii.md,
     backgroundColor: '#DCFCE7',
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: '#86EFAC',
