@@ -26,6 +26,7 @@ import { useRememberedCustomer } from '@/context/RememberedCustomerContext';
 import { sendCustomerOtp } from '@/services/customerAuth';
 import { canUseDevelopmentHome, clearDevTestOtp, isDevOtpEnabled, issueDevTestOtp } from '@/services/devOtp';
 import {
+  isAndroidSmsOtpSupported,
   prepareAndroidSmsOtpListen,
   stopAndroidSmsOtpListen,
 } from '@/services/androidSmsOtp';
@@ -108,8 +109,10 @@ export default function LoginScreen() {
       // Production / normal development without Dev OTP flag: live send-otp contract.
       clearDevTestOtp(mobile);
       // Google SMS Retriever / User Consent only deliver messages that arrive AFTER
-      // listening starts — arm native listeners before the gateway sends SMS.
-      prepareAndroidSmsOtpListen();
+      // listening starts — arm only when the native module is linked (not Expo Go).
+      if (isAndroidSmsOtpSupported()) {
+        prepareAndroidSmsOtpListen();
+      }
       const result = await sendCustomerOtp(mobile);
       const screen = screenAfterCustomerCall(result, 'send');
 

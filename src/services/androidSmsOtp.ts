@@ -1,9 +1,14 @@
-import { Platform } from 'react-native';
+import Constants from 'expo-constants';
+import { NativeModules, Platform, TurboModuleRegistry } from 'react-native';
 
 import {
   preferredAndroidSmsListenMode,
   type AndroidSmsListenModePreference,
 } from '@/constants/androidSmsOtp';
+import {
+  isExpoGoFromConstants,
+  shouldLoadAndroidSmsOtpNative,
+} from '@/services/androidSmsOtpAvailability';
 import { extractSmsOtp } from '@/utils/extractSmsOtp';
 import { OTP_LENGTH } from '@/types/auth';
 
@@ -20,16 +25,43 @@ type NativeOtpVerify = typeof import('@pushpendersingh/react-native-otp-verify')
 
 let nativeModule: NativeOtpVerify | null | undefined;
 
+function probeNativeOtpVerifyPresent(): boolean {
+  try {
+    const turbo = TurboModuleRegistry.get('ReactNativeOtpVerify');
+    if (turbo != null) {
+      return true;
+    }
+  } catch {
+    // Non-enforcing probe failed — treat as missing.
+  }
+  try {
+    return NativeModules.ReactNativeOtpVerify != null;
+  } catch {
+    return false;
+  }
+}
+
 function loadNative(): NativeOtpVerify | null {
   if (nativeModule !== undefined) {
     return nativeModule;
   }
-  if (Platform.OS !== 'android') {
+
+  const allowed = shouldLoadAndroidSmsOtpNative({
+    platform: Platform.OS,
+    isExpoGo: isExpoGoFromConstants({
+      appOwnership: Constants.appOwnership,
+      executionEnvironment: Constants.executionEnvironment,
+    }),
+    nativeModulePresent: probeNativeOtpVerifyPresent(),
+  });
+
+  if (!allowed) {
     nativeModule = null;
     return null;
   }
+
   try {
-    // Native Turbo Module — missing in Expo Go until a custom Android build ships.
+    // Safe only after TurboModuleRegistry.get / NativeModules confirms linkage.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     nativeModule = require('@pushpendersingh/react-native-otp-verify') as NativeOtpVerify;
   } catch {
@@ -224,14 +256,13 @@ function ensureBridge(length: number): SharedBridge {
  * Start Android SMS listening **before** calling send-otp / resend-otp.
  * Messages that arrive before this returns are not delivered by Google Play Services.
  *
+ * No-ops on Expo Go / iOS / web / unlinked native builds — login continues with manual OTP.
+ *
  * Idempotent while a session is already active — OTP screen mount must not re-arm
  * and drop a listener that Login already started.
  */
 export function prepareAndroidSmsOtpListen(options?: { length?: number; force?: boolean }): void {
-  if (Platform.OS !== 'android') {
-    return;
-  }
-  if (!loadNative()) {
+  if (!isAndroidSmsOtpSupported()) {
     return;
   }
   const length = options?.length ?? OTP_LENGTH;
