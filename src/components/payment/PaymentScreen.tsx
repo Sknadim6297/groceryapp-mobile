@@ -70,7 +70,10 @@ import {
   createDemoOrderId,
   isVerifiedPaymentAmountAcceptable,
 } from '@/utils/demoCheckoutBill';
-import { buildVerifiedCashfreeOrder } from '@/utils/finalizeVerifiedCashfreeOrder';
+import {
+  buildVerifiedCashfreeOrder,
+  finalizeVerifiedCashfreeOrderOnce,
+} from '@/utils/finalizeVerifiedCashfreeOrder';
 
 type ActionError = {
   title: string;
@@ -194,36 +197,38 @@ export function PaymentScreen() {
 
   const finalizePaidOrder = useCallback(
     async (input: { orderId: string; amount: number; currency: string }) => {
-      recordVerifiedPaidOrder(
-        buildVerifiedCashfreeOrder({
-          orderId: input.orderId,
-          amount: input.amount,
-          addressTitle: confirmed?.label ? `Delivery to ${confirmed.label}` : 'Delivery address',
-          addressLine: confirmed ? formatDeliveryAddress(confirmed) : 'No address selected',
-          deliveryCoordinates,
-          deliveryHandoff,
-          items: lines.map((line) => ({
-            id: line.product.id,
-            name: line.product.name,
-            quantity: line.quantity,
-            unit: line.product.unit,
-          })),
-        }),
-      );
-      if (isBuyNow) {
-        clearBuyNow();
-      } else {
-        clearCart();
-      }
-      await clearPendingPayment(input.orderId);
-      router.replace({
-        pathname: '/payment-success',
-        params: {
-          orderId: input.orderId,
-          amount: String(input.amount),
-          currency: input.currency,
-          method: 'Cashfree',
-        },
+      await finalizeVerifiedCashfreeOrderOnce(input.orderId, async () => {
+        recordVerifiedPaidOrder(
+          buildVerifiedCashfreeOrder({
+            orderId: input.orderId,
+            amount: input.amount,
+            addressTitle: confirmed?.label ? `Delivery to ${confirmed.label}` : 'Delivery address',
+            addressLine: confirmed ? formatDeliveryAddress(confirmed) : 'No address selected',
+            deliveryCoordinates,
+            deliveryHandoff,
+            items: lines.map((line) => ({
+              id: line.product.id,
+              name: line.product.name,
+              quantity: line.quantity,
+              unit: line.product.unit,
+            })),
+          }),
+        );
+        if (isBuyNow) {
+          clearBuyNow();
+        } else {
+          clearCart();
+        }
+        await clearPendingPayment(input.orderId);
+        router.replace({
+          pathname: '/payment-success',
+          params: {
+            orderId: input.orderId,
+            amount: String(input.amount),
+            currency: input.currency,
+            method: 'Cashfree',
+          },
+        });
       });
     },
     [

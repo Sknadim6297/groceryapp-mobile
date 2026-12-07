@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
@@ -25,7 +25,6 @@ export default function CategoryRedirectScreen() {
   const { id } = useLocalSearchParams<{ id?: string | string[] }>();
   const parentId = paramValue(id);
   const { liveEnabled, products, remoteCategories, initialLoading } = useCatalog();
-  const [redirected, setRedirected] = useState(false);
 
   const liveParent = useMemo(() => {
     if (!liveEnabled) {
@@ -43,17 +42,19 @@ export default function CategoryRedirectScreen() {
   }, [liveEnabled, parentId, products, remoteCategories]);
 
   const demoParent = liveEnabled ? undefined : findCatalogParent(parentId);
-  const parent = liveParent
-    ? { id: liveParent.id, name: liveParent.name }
-    : demoParent
-      ? { id: demoParent.id, name: demoParent.name }
-      : undefined;
+  const parent = useMemo(
+    () => liveParent
+      ? { id: liveParent.id, name: liveParent.name }
+      : demoParent
+        ? { id: demoParent.id, name: demoParent.name }
+        : undefined,
+    [demoParent, liveParent],
+  );
 
   useEffect(() => {
-    if (!parent || redirected) {
+    if (!parent) {
       return;
     }
-    setRedirected(true);
     router.replace({
       pathname: '/shop',
       params: {
@@ -61,7 +62,7 @@ export default function CategoryRedirectScreen() {
         parent: parent.name,
       },
     });
-  }, [parent, redirected]);
+  }, [parent]);
 
   if (liveEnabled && initialLoading) {
     return (

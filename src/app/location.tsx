@@ -351,7 +351,7 @@ export default function LocationSearchScreen() {
                   style={({ pressed }) => [styles.manualLink, pressed && styles.pressed]}>
                   <Text style={styles.manualLabel}>Enter address manually</Text>
                 </Pressable>
-              ) : null
+              ) : <View />
             }
           />
         ) : (

@@ -1,4 +1,5 @@
 import { buildCartBill, type CartBill, type CartLine } from '@/utils/cartBill';
+import { isCashfreeVerifiedAmountAcceptable } from '@/services/paymentVerification';
 
 /** Demo delivery fee shown only in preview checkout math — not a live fee quote. */
 export const DEMO_DELIVERY_FEE = 29;
@@ -62,11 +63,5 @@ export function isVerifiedPaymentAmountAcceptable(
   expectedTotal: number,
   verifiedAmount: number | null | undefined,
 ): boolean {
-  if (verifiedAmount == null) {
-    return Number.isFinite(expectedTotal) && expectedTotal > 0;
-  }
-  if (!Number.isFinite(verifiedAmount) || verifiedAmount <= 0) {
-    return false;
-  }
-  return Math.abs(verifiedAmount - expectedTotal) <= 1;
+  return isCashfreeVerifiedAmountAcceptable(expectedTotal, verifiedAmount);
 }

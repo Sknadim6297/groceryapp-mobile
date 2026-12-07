@@ -290,7 +290,7 @@ function PromoBannerSlide({
             colors={['rgba(255,255,255,0.22)', 'rgba(255,255,255,0)']}
             start={{ x: 0, y: 0.5 }}
             end={{ x: 0.35, y: 0.5 }}
-            style={StyleSheet.absoluteFillObject}
+            style={StyleSheet.absoluteFill}
           />
         </View>
       ) : null}

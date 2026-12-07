@@ -14,7 +14,7 @@ import { CatalogImage } from '@/components/home/CatalogImage';
 import { SectionHeader } from '@/components/home/SectionHeader';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { HOME_ALL_CATEGORY } from '@/constants/homeCatalogBrowse';
-import { colors, fonts, homeLayout, iconSizes, radii, shadow } from '@/constants/theme';
+import { colors, fonts, homeLayout, iconSizes, shadow } from '@/constants/theme';
 import { useCatalog } from '@/context/CatalogContext';
 import { useOptionalHomeCatalogBrowse } from '@/context/HomeCatalogBrowseContext';
 import { listVisibleHomeShoppingShortcuts } from '@/data/shoppingCollections';

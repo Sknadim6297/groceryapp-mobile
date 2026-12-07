@@ -42,7 +42,7 @@ function clean(value: string | null | undefined): string {
   return (value ?? '').replace(/\s+/g, ' ').trim();
 }
 
-function first(...values: Array<string | undefined>): string {
+function first(...values: (string | undefined)[]): string {
   for (const value of values) {
     const next = clean(value);
     if (next) {

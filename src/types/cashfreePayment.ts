@@ -85,6 +85,8 @@ export type CashfreePaymentVerifyResult = {
   /** Top-level API Status (Success / Pending / Failed). */
   apiStatus: string;
   orderId: string;
+  /** Backend-confirmed Cashfree payment/transaction identifier when available. */
+  transactionId: string | null;
   paymentStatus: CashfreePaymentStatusCode;
   rawPaymentStatus: string | null;
   amount: number | null;

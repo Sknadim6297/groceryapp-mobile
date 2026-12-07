@@ -49,7 +49,7 @@ export function mapVerifyOutcome(input: {
   const api = (input.apiStatus ?? '').trim().toLowerCase();
 
   if (code === 'PAID') {
-    if (api === 'failed' || api === 'fail' || api === 'error') {
+    if (api !== 'success') {
       return { code: 'UNKNOWN', outcome: 'unknown', isPaid: false };
     }
     return { code, outcome: 'paid', isPaid: true };

@@ -29,7 +29,10 @@ import { clearPendingPayment, loadPendingPayment } from '@/services/pendingPayme
 import { verifyCashfreePayment } from '@/services/paymentsApi';
 import { formatRupee } from '@/utils/cartBill';
 import { isVerifiedPaymentAmountAcceptable } from '@/utils/demoCheckoutBill';
-import { buildVerifiedCashfreeOrder } from '@/utils/finalizeVerifiedCashfreeOrder';
+import {
+  buildVerifiedCashfreeOrder,
+  finalizeVerifiedCashfreeOrderOnce,
+} from '@/utils/finalizeVerifiedCashfreeOrder';
 import {
   nextPaymentPollDelayMs,
   paymentOutcomeBody,
@@ -88,37 +91,39 @@ export function PaymentPendingScreen() {
 
   const finalizePaid = useCallback(
     async (verifiedOrderId: string, paidAmount: number | null, paidCurrency: string | null) => {
-      const pending = await loadPendingPayment();
-      const existing = findOrder(verifiedOrderId);
-      if (!existing) {
-        recordVerifiedPaidOrder(
-          buildVerifiedCashfreeOrder({
+      await finalizeVerifiedCashfreeOrderOnce(verifiedOrderId, async () => {
+        const pending = await loadPendingPayment();
+        const existing = findOrder(verifiedOrderId);
+        if (!existing) {
+          recordVerifiedPaidOrder(
+            buildVerifiedCashfreeOrder({
+              orderId: verifiedOrderId,
+              amount: paidAmount ?? pending?.amount ?? amount,
+              addressTitle: pending?.addressTitle || 'Delivery address',
+              addressLine: pending?.addressLine || 'Address on file',
+              deliveryCoordinates: pending?.deliveryCoordinates,
+              deliveryHandoff: pending?.deliveryHandoff,
+              items: pending?.itemSummary?.length
+                ? pending.itemSummary
+                : [{ id: 'paid', name: 'Paid order', quantity: 1 }],
+            }),
+          );
+        }
+        if (isBuyNow) {
+          clearBuyNow();
+        } else {
+          clearCart();
+        }
+        await clearPendingPayment(verifiedOrderId);
+        router.replace({
+          pathname: '/payment-success',
+          params: {
             orderId: verifiedOrderId,
-            amount: paidAmount ?? pending?.amount ?? amount,
-            addressTitle: pending?.addressTitle || 'Delivery address',
-            addressLine: pending?.addressLine || 'Address on file',
-            deliveryCoordinates: pending?.deliveryCoordinates,
-            deliveryHandoff: pending?.deliveryHandoff,
-            items: pending?.itemSummary?.length
-              ? pending.itemSummary
-              : [{ id: 'paid', name: 'Paid order', quantity: 1 }],
-          }),
-        );
-      }
-      if (isBuyNow) {
-        clearBuyNow();
-      } else {
-        clearCart();
-      }
-      await clearPendingPayment(verifiedOrderId);
-      router.replace({
-        pathname: '/payment-success',
-        params: {
-          orderId: verifiedOrderId,
-          amount: String(paidAmount ?? amount),
-          currency: paidCurrency ?? currency,
-          method: 'Cashfree',
-        },
+            amount: String(paidAmount ?? amount),
+            currency: paidCurrency ?? currency,
+            method: 'Cashfree',
+          },
+        });
       });
     },
     [amount, clearBuyNow, clearCart, currency, findOrder, isBuyNow, recordVerifiedPaidOrder],

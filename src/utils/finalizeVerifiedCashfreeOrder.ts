@@ -1,5 +1,31 @@
 import type { DeliveryCoordinates, DeliveryHandoff, SimulatedOrder } from '@/types/order';
 
+const finalizedCashfreeOrders = new Set<string>();
+const finalizingCashfreeOrders = new Set<string>();
+
+/** Prevent duplicate local order creation/navigation for callbacks racing on the same order. */
+export async function finalizeVerifiedCashfreeOrderOnce(
+  orderId: string,
+  finalize: () => void | Promise<void>,
+): Promise<boolean> {
+  const id = orderId.trim();
+  if (!id || finalizedCashfreeOrders.has(id) || finalizingCashfreeOrders.has(id)) return false;
+  finalizingCashfreeOrders.add(id);
+  try {
+    await finalize();
+    finalizedCashfreeOrders.add(id);
+    return true;
+  } finally {
+    finalizingCashfreeOrders.delete(id);
+  }
+}
+
+/** Test-only reset; production session cleanup intentionally keeps completed order IDs. */
+export function resetVerifiedCashfreeFinalizationsForTests(): void {
+  finalizedCashfreeOrders.clear();
+  finalizingCashfreeOrders.clear();
+}
+
 export type VerifiedCheckoutLine = {
   id: string;
   name: string;

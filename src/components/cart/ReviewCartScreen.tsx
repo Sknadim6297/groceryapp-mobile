@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -66,13 +66,9 @@ export function ReviewCartScreen() {
       ? [confirmed.locality, confirmed.city].filter(Boolean).join(', ') || fullAddress
       : 'Add delivery address';
 
-  const offerSuggestions = useMemo(
-    () =>
-      UI_PREVIEW_MODE
-        ? DEMO_COUPONS.filter((row) => !isCouponExpired(row) && row.id !== coupon?.id).slice(0, 1)
-        : [],
-    [coupon?.id],
-  );
+  const offerSuggestions = UI_PREVIEW_MODE
+    ? DEMO_COUPONS.filter((row) => !isCouponExpired(row) && row.id !== couponId).slice(0, 1)
+    : [];
 
   function confirmClearCart() {
     Alert.alert('Clear cart?', 'Remove all items from your cart on this device.', [

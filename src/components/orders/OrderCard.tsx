@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { CatalogImage } from '@/components/home/CatalogImage';
 import { AppIcon } from '@/components/ui/AppIcon';
-import { colors, fonts, radii } from '@/constants/theme';
+import { colors, fonts } from '@/constants/theme';
 import { useCatalog } from '@/context/CatalogContext';
 import type { CustomerOrder, OrderStatus } from '@/types/order';
 import { formatRupee } from '@/utils/cartBill';

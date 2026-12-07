@@ -17,6 +17,10 @@ import type { DemoCheckoutBill } from '@/utils/demoCheckoutBill';
 import { deliveryCoordinatesOf } from '@/utils/deliveryCoordinates';
 import { mapVerifyOutcome } from '@/utils/paymentStatus';
 import { normalizePostalCode } from '@/utils/savedAddressValidation';
+import {
+  parseCashfreeVerificationResponse,
+  singleFlightByOrder,
+} from '@/services/paymentVerification';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -313,12 +317,19 @@ export async function createCashfreePaymentOrder(
  * GET /api/values/VerifyPayment?order_id=
  * Server verifies with Cashfree — never trust the client SDK callback alone.
  */
-export async function verifyCashfreePayment(orderId: string): Promise<CashfreePaymentVerifyResult> {
+const pendingCashfreeVerifications = new Map<string, Promise<CashfreePaymentVerifyResult>>();
+
+export function verifyCashfreePayment(orderId: string): Promise<CashfreePaymentVerifyResult> {
   const id = orderId.trim();
+  return singleFlightByOrder(pendingCashfreeVerifications, id, () => verifyCashfreePaymentOnce(id));
+}
+
+async function verifyCashfreePaymentOnce(id: string): Promise<CashfreePaymentVerifyResult> {
   if (!id) {
     return {
       apiStatus: 'Failed',
       orderId: '',
+      transactionId: null,
       paymentStatus: 'UNKNOWN',
       rawPaymentStatus: null,
       amount: null,
@@ -330,60 +341,58 @@ export async function verifyCashfreePayment(orderId: string): Promise<CashfreePa
   }
 
   const result = await getJson(PAYMENT_API.verify, { order_id: id });
-  const record = unwrapPayloadRecord(result.body);
-  const apiStatus = textField(record?.Status, record?.status) ?? (result.status === 0 ? 'Failed' : 'Unknown');
-  const rawPaymentStatus = textField(
-    record?.PaymentStatus,
-    record?.paymentStatus,
-    record?.payment_status,
-    record?.OrderStatus,
-    record?.orderStatus,
-    record?.order_status,
-    record?.cf_status,
-    record?.TxStatus,
-    record?.txStatus,
-  );
-  const mapped = mapVerifyOutcome({ apiStatus, paymentStatus: rawPaymentStatus });
-  const message =
-    safeServerMessage(result.body) ??
-    textField(record?.Message, record?.message) ??
-    (result.status === 0
+  const parsed = parseCashfreeVerificationResponse({
+    httpStatus: result.status,
+    requestedOrderId: id,
+    body: result.body,
+  });
+  const message = parsed.valid
+    ? safeServerMessage(result.body) ?? parsed.message ?? 'Payment status received from the server.'
+    : result.status === 0
       ? 'Unable to verify payment right now. Status stays unresolved.'
-      : 'Payment verification response was empty.');
-
-  const amount = numberField(
-    record?.OrderAmount,
-    record?.orderAmount,
-    record?.order_amount,
-    record?.TotalAmount,
-    record?.totalAmount,
-    record?.Amount,
-    record?.amount,
-  );
-  const currency = textField(record?.Currency, record?.currency);
+      : 'Payment verification could not be confirmed. Keep the order pending and try again.';
 
   // Network/timeout: keep unresolved — do not mark failed.
   if (result.status === 0) {
     return {
       apiStatus: 'Pending',
       orderId: id,
+      transactionId: null,
       paymentStatus: 'ACTIVE',
-      rawPaymentStatus,
-      amount,
-      currency,
+      rawPaymentStatus: parsed.paymentStatus,
+      amount: parsed.amount,
+      currency: parsed.currency,
       message,
       outcome: 'pending',
       isPaid: false,
     };
   }
 
+  if (!parsed.valid) {
+    return {
+      apiStatus: result.status >= 200 && result.status < 300 ? parsed.apiStatus : 'Failed',
+      orderId: id,
+      transactionId: null,
+      paymentStatus: 'UNKNOWN',
+      rawPaymentStatus: parsed.paymentStatus,
+      amount: parsed.amount,
+      currency: parsed.currency,
+      message,
+      outcome: 'unknown',
+      isPaid: false,
+    };
+  }
+
+  const mapped = mapVerifyOutcome({ apiStatus: parsed.apiStatus, paymentStatus: parsed.paymentStatus });
+
   return {
-    apiStatus,
-    orderId: textField(record?.OrderId, record?.orderId, record?.order_id) ?? id,
+    apiStatus: parsed.apiStatus,
+    orderId: parsed.orderId,
+    transactionId: parsed.transactionId,
     paymentStatus: mapped.code,
-    rawPaymentStatus,
-    amount,
-    currency,
+    rawPaymentStatus: parsed.paymentStatus,
+    amount: parsed.amount,
+    currency: parsed.currency,
     message,
     outcome: mapped.outcome,
     isPaid: mapped.isPaid,
