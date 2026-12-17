@@ -1,8 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform } from 'react-native';
 
 import { useAuthFlow } from '@/context/AuthFlowContext';
-import { clearAuthSession as clearStoredCredential } from '@/services/authSession';
+import { activateDeviceSessionStore, clearAuthSession as clearStoredCredential } from '@/services/authSession';
+import { logoutCustomerSession } from '@/services/customerAuth';
 import {
   activateDeviceDevSessionStore,
   clearDevTestSession,
@@ -20,6 +21,7 @@ import {
 import {
   activateDeviceTemporaryLoginStore,
   canEnterTemporaryUi,
+  clearLegacyTemporaryUiLogin,
   clearTemporaryUiLogin,
   loadTemporaryUiLogin,
   saveTemporaryUiLogin,
@@ -29,17 +31,17 @@ import type { TemporaryUiLogin } from '@/types/customerApi';
 type AuthSessionContextValue = {
   hydrated: boolean;
   /**
-   * TEMPORARY device login. Present only after verify-otp returned Status Success.
-   * Do not send this value on customer API requests.
+   * Device-only identity after verified OTP and any required registration.
+   * Never use it as an API credential.
    */
   session: TemporaryUiLogin | null;
   /** Development-only UI login. Never a real customer session. */
   devSession: DevTestSession | null;
-  signIn: (login: TemporaryUiLogin) => Promise<boolean>;
+  signIn: (login: TemporaryUiLogin, isCurrent?: () => boolean) => Promise<boolean>;
   /** Updates the temporary UI login display name on this device only. */
   updateSessionName: (name: string) => Promise<boolean>;
   keepDevelopmentLogin: () => Promise<boolean>;
-  clearAuthSession: () => void;
+  clearAuthSession: () => Promise<boolean>;
 };
 
 const AuthSessionContext = createContext<AuthSessionContextValue | null>(null);
@@ -49,28 +51,43 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
   const [session, setSession] = useState<TemporaryUiLogin | null>(null);
   const [devSession, setDevSession] = useState<DevTestSession | null>(null);
+  const activeLogin = useRef<TemporaryUiLogin | null>(null);
+  const sessionStorageReady = useRef(Platform.OS === 'web');
+  const sessionRevision = useRef(0);
+  const pendingStorage = useRef<Promise<unknown>>(Promise.resolve());
+
+  const runStorage = useCallback((operation: () => Promise<boolean>) => {
+    const next = pendingStorage.current.then(operation).catch(() => false);
+    pendingStorage.current = next;
+    return next;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
+    const revision = sessionRevision.current;
     async function restore() {
       if (Platform.OS !== 'web') {
         await activateDeviceTemporaryLoginStore();
+        sessionStorageReady.current = true;
+        await activateDeviceSessionStore();
         await activateDeviceDevSessionStore();
         await activateDeviceMobileVerificationStore();
+        void clearLegacyTemporaryUiLogin().catch(() => {});
       }
-      const restored = await loadTemporaryUiLogin();
+      const restored = await loadTemporaryUiLogin().catch(() => null);
       // Dev OTP off → wipe any leftover development-test session (do not treat as live login).
-      const development = isDevOtpEnabled() ? await loadDevTestSession() : null;
+      const development = isDevOtpEnabled() ? await loadDevTestSession().catch(() => null) : null;
       if (!isDevOtpEnabled()) {
-        await clearDevTestSession();
+        await clearDevTestSession().catch(() => {});
       }
-      let verification = await loadMobileOtpVerification();
+      let verification = await loadMobileOtpVerification().catch(() => null);
       if (verification?.source === 'development-test' && !isDevOtpEnabled()) {
-        await clearMobileOtpVerification();
+        await clearMobileOtpVerification().catch(() => {});
         verification = null;
       }
-      if (!cancelled) {
-        const login = canEnterTemporaryUi(restored) ? restored : null;
+      if (!cancelled && revision === sessionRevision.current) {
+        const login = !isDevOtpEnabled() && canEnterTemporaryUi(restored) ? restored : null;
+        activeLogin.current = login;
         setSession(login);
         setDevSession(development);
         if (development && isDevOtpEnabled()) {
@@ -108,28 +125,45 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
         setHydrated(true);
       }
     }
-    void restore();
+    void restore().catch(() => {
+      if (!cancelled) setHydrated(true);
+    });
     return () => {
       cancelled = true;
     };
   }, [commitAuthFlow]);
 
-  const signIn = useCallback(async (next: TemporaryUiLogin) => {
-    const saved = await saveTemporaryUiLogin(next);
-    if (!saved) {
-      return false;
-    }
-    const restored = await loadTemporaryUiLogin();
-    if (!canEnterTemporaryUi(restored)) {
-      return false;
-    }
-    setSession(restored);
-    return true;
-  }, []);
+  const signIn = useCallback((next: TemporaryUiLogin, isCurrent: () => boolean = () => true) => {
+    const revision = sessionRevision.current;
+    return runStorage(async () => {
+      const current = activeLogin.current;
+      if (
+        !sessionStorageReady.current ||
+        revision !== sessionRevision.current ||
+        !isCurrent() ||
+        (current && (
+          current.mobile !== next.mobile ||
+          (current.customerId && next.customerId && current.customerId !== next.customerId)
+        ))
+      ) return false;
+      await clearMobileOtpVerification();
+      if (revision !== sessionRevision.current || !isCurrent()) return false;
+      if (!(await saveTemporaryUiLogin(next))) return false;
+      if (revision !== sessionRevision.current) return false;
+      if (!isCurrent()) {
+        if (current) await saveTemporaryUiLogin(current);
+        else await clearTemporaryUiLogin();
+        return false;
+      }
+      activeLogin.current = next;
+      setSession(next);
+      return true;
+    });
+  }, [runStorage]);
 
-  const updateSessionName = useCallback(async (name: string) => {
+  const updateSessionName = useCallback((name: string) => runStorage(async () => {
     const current = session;
-    if (!current || !canEnterTemporaryUi(current)) {
+    if (!current || current !== activeLogin.current || !canEnterTemporaryUi(current)) {
       return false;
     }
     const next: TemporaryUiLogin = {
@@ -142,44 +176,49 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     if (!saved) {
       return false;
     }
-    const restored = await loadTemporaryUiLogin();
-    if (!canEnterTemporaryUi(restored)) {
+    if (activeLogin.current !== current) {
       return false;
     }
-    setSession(restored);
+    activeLogin.current = next;
+    setSession(next);
     return true;
-  }, [session]);
+  }), [runStorage, session]);
 
-  const keepDevelopmentLogin = useCallback(async () => {
-    const current = readDevTestSession();
-    if (!current) {
-      return false;
-    }
-    const saved = await saveDevTestSession(current);
-    if (!saved) {
-      return false;
-    }
-    const restored = await loadDevTestSession();
-    if (!restored) {
-      return false;
-    }
-    commitAuthFlow({
-      nationalNumber: restored.mobile,
-      standing: restored.destination === 'home' ? 'registered' : 'unregistered',
-      otpDispatched: true,
+  const keepDevelopmentLogin = useCallback(() => {
+    const revision = sessionRevision.current;
+    return runStorage(async () => {
+      if (revision !== sessionRevision.current || !isDevOtpEnabled()) return false;
+      const current = readDevTestSession();
+      if (!current || !(await saveDevTestSession(current))) return false;
+      const restored = await loadDevTestSession();
+      if (!restored || revision !== sessionRevision.current) return false;
+      commitAuthFlow({
+        nationalNumber: restored.mobile,
+        standing: restored.destination === 'home' ? 'registered' : 'unregistered',
+        otpDispatched: true,
+      });
+      setDevSession(restored);
+      return true;
     });
-    setDevSession(restored);
-    return true;
-  }, [commitAuthFlow]);
+  }, [commitAuthFlow, runStorage]);
 
   const clear = useCallback(() => {
+    sessionRevision.current += 1;
+    activeLogin.current = null;
     setSession(null);
     setDevSession(null);
-    void clearTemporaryUiLogin();
-    void clearStoredCredential();
-    void clearDevTestSession();
-    void clearMobileOtpVerification();
-  }, []);
+    commitAuthFlow({ nationalNumber: '', standing: 'unknown', otpDispatched: false, mobileVerification: null });
+    return runStorage(async () => {
+      const results = await Promise.allSettled([
+        logoutCustomerSession(),
+        clearTemporaryUiLogin(),
+        clearStoredCredential(),
+        clearDevTestSession(),
+        clearMobileOtpVerification(),
+      ]);
+      return results.every((result) => result.status === 'fulfilled');
+    });
+  }, [commitAuthFlow, runStorage]);
 
   const value = useMemo(
     () => ({

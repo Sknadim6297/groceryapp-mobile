@@ -14,9 +14,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { DrawerHeader } from "@/components/navigation/drawer/DrawerHeader";
 import { DrawerItem } from "@/components/navigation/drawer/DrawerItem";
+import { useToast } from "@/components/ui/AppToast";
 import { UI_PREVIEW_MODE } from "@/constants/preview";
 import { colors } from "@/constants/theme";
-import { useAuthFlow } from "@/context/AuthFlowContext";
 import { useAuthSession } from "@/context/AuthSessionContext";
 import { useCustomerAccount } from "@/context/CustomerAccountContext";
 import { useCustomerProfile } from "@/context/CustomerProfileContext";
@@ -29,7 +29,7 @@ import {
     visibleSideMenuItems,
     type SideMenuItem,
 } from "@/navigation/sideMenuItems";
-import { clearDevTestSession, isDevOtpEnabled } from "@/services/devOtp";
+import { isDevOtpEnabled } from "@/services/devOtp";
 import { activeLoginForDisplay, displayCustomer } from "@/services/rememberedCustomer";
 import { clearPreviewAccountState } from "@/utils/clearPreviewAccountState";
 import { clearSignedInSession } from "@/utils/customerSession";
@@ -50,7 +50,7 @@ export function SideMenu({ visible, onClose }: SideMenuProps) {
   const { session, devSession, clearAuthSession } = useAuthSession();
   const { account, clearAccount } = useCustomerAccount();
   const { clearRememberedCustomer, customer: remembered } = useRememberedCustomer();
-  const { setNationalNumber } = useAuthFlow();
+  const { showToast } = useToast();
   const { clearDraft } = useProfileDraft();
   const { clearDelivery } = useDeliveryLocation();
   const { clearActiveBook } = useSavedAddresses();
@@ -115,23 +115,24 @@ export function SideMenu({ visible, onClose }: SideMenuProps) {
     router.push({ pathname: "/menu", params: { section: label } });
   }
 
-  function openItem(item: SideMenuItem) {
+  async function openItem(item: SideMenuItem) {
     if (item.action === 'logout') {
       onClose();
-      clearSignedInSession({
+      const cleared = await clearSignedInSession({
         clearAuthSession,
         clearAccount,
         clearRememberedCustomer,
-        setNationalNumber,
         clearDraft,
         clearDelivery,
-        clearDevTestSession,
         clearSavedAddresses: clearActiveBook,
         clearCustomerProfile: clearActiveProfile,
         clearPreviewAccountState: () => {
           void clearPreviewAccountState();
         },
       });
+      if (!cleared) {
+        showToast("warning", "Signed out, but some sign-in data could not be cleared from this device.");
+      }
       router.replace('/login');
       return;
     }

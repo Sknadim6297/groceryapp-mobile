@@ -6,29 +6,35 @@
  * This is local only: no backend endpoint stores a delivery pin yet.
  */
 
+import { serialVault } from '@/services/serialVault';
 import type { DeliveryLocation, LocationSource } from '@/types/location';
 import { isValidMapCoordinate } from '@/utils/mapCameraGuards';
 
 const STORAGE_KEY = 'groceryapp.confirmed-delivery';
+const runPinOperation = serialVault();
+
+function pinKey(owner: string): string {
+  return `${STORAGE_KEY}.${owner.replace(/:/g, '.')}`;
+}
 const SOURCES: readonly LocationSource[] = ['gps', 'manual', 'search', 'map'];
 
 type ConfirmedStore = {
-  read: () => Promise<string | null>;
-  write: (value: string) => Promise<void>;
-  remove: () => Promise<void>;
+  read: (key: string) => Promise<string | null>;
+  write: (value: string, key: string) => Promise<void>;
+  remove: (key: string) => Promise<void>;
 };
 
 const memory = new Map<string, string>();
 
 const memoryStore: ConfirmedStore = {
-  async read() {
-    return memory.get(STORAGE_KEY) ?? null;
+  async read(key) {
+    return memory.get(key) ?? null;
   },
-  async write(value) {
-    memory.set(STORAGE_KEY, value);
+  async write(value, key) {
+    memory.set(key, value);
   },
-  async remove() {
-    memory.delete(STORAGE_KEY);
+  async remove(key) {
+    memory.delete(key);
   },
 };
 
@@ -44,14 +50,14 @@ export async function activateDeviceConfirmedDeliveryStore(): Promise<void> {
   try {
     const SecureStore = await import('expo-secure-store');
     store = {
-      async read() {
-        return SecureStore.getItemAsync(STORAGE_KEY);
+      async read(key) {
+        return SecureStore.getItemAsync(key);
       },
-      async write(value) {
-        await SecureStore.setItemAsync(STORAGE_KEY, value);
+      async write(value, key) {
+        await SecureStore.setItemAsync(key, value);
       },
-      async remove() {
-        await SecureStore.deleteItemAsync(STORAGE_KEY);
+      async remove(key) {
+        await SecureStore.deleteItemAsync(key);
       },
     };
   } catch {
@@ -130,29 +136,29 @@ export function parseConfirmedDelivery(raw: string | null): DeliveryLocation | n
   }
 }
 
-export async function saveConfirmedDelivery(location: DeliveryLocation): Promise<void> {
+export async function saveConfirmedDelivery(location: DeliveryLocation, owner: string): Promise<void> {
   try {
     if (isPersistableDelivery(location)) {
-      await store.write(serializeConfirmedDelivery(location));
+      await runPinOperation(() => store.write(serializeConfirmedDelivery(location), pinKey(owner)));
     } else {
-      await store.remove();
+      await runPinOperation(() => store.remove(pinKey(owner)));
     }
   } catch {
     // Persistence is best-effort; the in-memory pick still applies.
   }
 }
 
-export async function loadConfirmedDelivery(): Promise<DeliveryLocation | null> {
+export async function loadConfirmedDelivery(owner: string): Promise<DeliveryLocation | null> {
   try {
-    return parseConfirmedDelivery(await store.read());
+    return parseConfirmedDelivery(await runPinOperation(() => store.read(pinKey(owner))));
   } catch {
     return null;
   }
 }
 
-export async function clearConfirmedDelivery(): Promise<void> {
+export async function clearConfirmedDelivery(owner: string): Promise<void> {
   try {
-    await store.remove();
+    await runPinOperation(() => store.remove(pinKey(owner)));
   } catch {
     // Nothing to clear.
   }

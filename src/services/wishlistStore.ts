@@ -3,6 +3,7 @@
  * Ready to swap the store for a future C# / ASP.NET wishlist API.
  */
 
+import { serialVault } from '@/services/serialVault';
 import { addressOwnerKey } from '@/services/savedAddressStore';
 
 const STORAGE_KEY = 'groceryapp.wishlist';
@@ -29,6 +30,7 @@ const memoryStore: WishlistStore = {
 };
 
 let store: WishlistStore = memoryStore;
+const runVaultOperation = serialVault();
 
 /** Tests replace the store so a restart can be simulated without a device. */
 export function installWishlistStoreForTests(next: WishlistStore | null): void {
@@ -158,24 +160,28 @@ export function parseWishlistIds(raw: string | null): string[] {
 }
 
 export async function loadWishlistIds(ownerKey: string): Promise<string[]> {
-  const vault = parseWishlistVault(await store.read());
-  return vault[ownerKey] ?? [];
+  return runVaultOperation(async () => {
+    const vault = parseWishlistVault(await store.read());
+    return vault[ownerKey] ?? [];
+  });
 }
 
 export async function saveWishlistIds(ownerKey: string, ids: readonly string[]): Promise<void> {
-  const vault = parseWishlistVault(await store.read());
-  const next = normalizeWishlistIds(ids);
-  if (next.length === 0) {
-    delete vault[ownerKey];
-  } else {
-    vault[ownerKey] = next;
-  }
-  const owners = Object.keys(vault);
-  if (owners.length === 0) {
-    await store.remove();
-    return;
-  }
-  await store.write(serializeWishlistVault(vault));
+  return runVaultOperation(async () => {
+    const vault = parseWishlistVault(await store.read());
+    const next = normalizeWishlistIds(ids);
+    if (next.length === 0) {
+      delete vault[ownerKey];
+    } else {
+      vault[ownerKey] = next;
+    }
+    const owners = Object.keys(vault);
+    if (owners.length === 0) {
+      await store.remove();
+      return;
+    }
+    await store.write(serializeWishlistVault(vault));
+  });
 }
 
 export async function clearWishlistForOwner(ownerKey: string): Promise<void> {
@@ -183,7 +189,9 @@ export async function clearWishlistForOwner(ownerKey: string): Promise<void> {
 }
 
 export async function clearWishlistStore(): Promise<void> {
-  await store.remove();
+  return runVaultOperation(async () => {
+    await store.remove();
+  });
 }
 
 export async function secureWishlistStore(): Promise<WishlistStore> {

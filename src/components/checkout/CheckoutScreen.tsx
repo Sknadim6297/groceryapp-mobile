@@ -1,5 +1,5 @@
-import { Redirect, router, useIsFocused, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Redirect, router, useIsFocused } from 'expo-router';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -26,7 +26,7 @@ import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { SoftIcon } from '@/components/ui/SoftIcon';
 import { LIVE_CASHFREE_CHECKOUT_BLOCKED, LIVE_PAYMENT_BLOCKED_MESSAGE } from '@/constants/cashfree';
-import { UI_PREVIEW_MODE } from '@/constants/preview';
+import { DEVELOPMENT_COD_ENABLED, UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
 import { useCustomerProfile } from '@/context/CustomerProfileContext';
@@ -44,43 +44,18 @@ import { isCompleteDeliveryLocation } from '@/utils/deliveryAddress';
 import { buildCheckoutBillForMode } from '@/utils/demoCheckoutBill';
 
 export function CheckoutScreen() {
+  const { session, devSession } = useAuthSession();
+  return <AccountCheckout key={JSON.stringify([session?.mobile, session?.customerId, devSession?.mobile])} />;
+}
+
+function AccountCheckout() {
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const contentWidth = Math.min(width, homeLayout.maxWidth);
-  const params = useLocalSearchParams<{
-    checkoutMode?: string | string[];
-    productId?: string | string[];
-    quantity?: string | string[];
-    sessionId?: string | string[];
-  }>();
-
-  const { leaveAtDoor, setQuantity, setBuyNowQuantity, setLeaveAtDoor, isBuyNow, clearBuyNow, startBuyNow, buyNowSession } =
-    useMockCart();
+  const { leaveAtDoor, setQuantity, setBuyNowQuantity, setLeaveAtDoor, isBuyNow, clearBuyNow } = useMockCart();
   const { lines, known, missing, catalogReady } = useCheckoutLines();
 
-  // Re-hydrate Buy Now if navigation raced ahead of React state.
-  useEffect(() => {
-    const mode = Array.isArray(params.checkoutMode) ? params.checkoutMode[0] : params.checkoutMode;
-    const productId = Array.isArray(params.productId) ? params.productId[0] : params.productId;
-    const quantityRaw = Array.isArray(params.quantity) ? params.quantity[0] : params.quantity;
-    const sessionId = Array.isArray(params.sessionId) ? params.sessionId[0] : params.sessionId;
-    if (mode !== 'BUY_NOW_CHECKOUT' || !productId) {
-      return;
-    }
-    if (buyNowSession?.sessionId === sessionId || buyNowSession?.productId === productId) {
-      return;
-    }
-    startBuyNow(productId, Number(quantityRaw) || 1);
-  }, [
-    buyNowSession?.productId,
-    buyNowSession?.sessionId,
-    params.checkoutMode,
-    params.productId,
-    params.quantity,
-    params.sessionId,
-    startBuyNow,
-  ]);
   const { confirmed, beginLocationEdit } = useDeliveryLocation();
   const { couponId, setCouponId } = usePreviewSession();
   const { profile } = useCustomerProfile();
@@ -88,7 +63,7 @@ export function CheckoutScreen() {
 
   const [instructions, setInstructions] = useState('');
   const [methodId, setMethodId] = useState<CheckoutPaymentMethodId>(
-    UI_PREVIEW_MODE ? 'cod' : 'online',
+    'online',
   );
   const [submitting, setSubmitting] = useState(false);
   const submitLock = useRef(false);
@@ -233,7 +208,7 @@ export function CheckoutScreen() {
               <CheckoutStepStrip active="checkout" />
 
               {UI_PREVIEW_MODE ? (
-                <DemoBanner message="Preview checkout — COD is simulated; Online Payment uses live Cashfree sandbox APIs." />
+                <DemoBanner message="Preview checkout. Online payment uses the configured Cashfree integration." />
               ) : null}
 
               <View style={styles.card}>
@@ -439,7 +414,7 @@ export function CheckoutScreen() {
                   </View>
                 </View>
                 <View style={styles.methodList}>
-                  {(UI_PREVIEW_MODE
+                  {(DEVELOPMENT_COD_ENABLED
                     ? CHECKOUT_PAYMENT_METHODS
                     : CHECKOUT_PAYMENT_METHODS.filter((option) => option.usesCashfree)
                   ).map((option) => (

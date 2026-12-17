@@ -9,7 +9,7 @@ const items: { id: string; label: string; icon: SoftIconName; tint: string; href
   { id: 'coupons', label: 'Coupons & Offers', icon: 'coupon', tint: '#FEE2E2', href: '/coupons' },
   { id: 'membership', label: 'Membership & Savings', icon: 'crown', tint: '#FEF3C7', href: '/shop' },
   { id: 'subscribe', label: 'Subscribe & Save', icon: 'calendar', tint: '#E0F2FE', href: '/shop' },
-  { id: 'wishlist', label: 'My Wishlist', icon: 'heart', tint: '#FCE7F3', href: profileRoutes.wishlist },
+  { id: 'wishlist', label: 'Wishlist', icon: 'heart', tint: '#FCE7F3', href: profileRoutes.wishlist },
   { id: 'bulk', label: 'Bulk Order', icon: 'box', tint: '#FFEDD5', href: '/shop' },
 ];
 

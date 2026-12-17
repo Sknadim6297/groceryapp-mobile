@@ -3,6 +3,7 @@
  * Ready to swap the store for a future C# / ASP.NET address API.
  */
 
+import { serialVault } from '@/services/serialVault';
 import type { AddressLabel, SavedAddress, SavedAddressBook, SavedAddressDraft } from '@/types/savedAddress';
 import { addressFingerprint, normalizePostalCode } from '@/utils/savedAddressValidation';
 
@@ -29,6 +30,7 @@ const memoryStore: AddressStore = {
 };
 
 let store: AddressStore = memoryStore;
+const runVaultOperation = serialVault();
 
 /** Tests replace the store so a restart can be simulated without a device. */
 export function installSavedAddressStoreForTests(next: AddressStore | null): void {
@@ -194,19 +196,23 @@ export async function saveAddressVault(vault: Record<string, SavedAddressBook>):
 }
 
 export async function loadAddressBook(ownerKey: string): Promise<SavedAddressBook> {
-  const vault = await loadAddressVault();
-  return vault[ownerKey] ?? { ownerKey, addresses: [] };
+  return runVaultOperation(async () => {
+    const vault = await loadAddressVault();
+    return vault[ownerKey] ?? { ownerKey, addresses: [] };
+  });
 }
 
 export async function saveAddressBook(book: SavedAddressBook): Promise<void> {
-  const vault = await loadAddressVault();
-  const normalized = normalizeAddressBook(book.ownerKey, book.addresses);
-  if (normalized.addresses.length === 0) {
-    delete vault[book.ownerKey];
-  } else {
-    vault[book.ownerKey] = normalized;
-  }
-  await saveAddressVault(vault);
+  return runVaultOperation(async () => {
+    const vault = await loadAddressVault();
+    const normalized = normalizeAddressBook(book.ownerKey, book.addresses);
+    if (normalized.addresses.length === 0) {
+      delete vault[book.ownerKey];
+    } else {
+      vault[book.ownerKey] = normalized;
+    }
+    await saveAddressVault(vault);
+  });
 }
 
 export function createAddressId(): string {

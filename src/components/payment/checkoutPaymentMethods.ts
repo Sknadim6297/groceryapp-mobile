@@ -9,11 +9,6 @@ export type CheckoutPaymentMethod = {
   title: string;
   subtitle: string;
   icon: AppIconName;
-  /**
-   * Preview can place a simulated COD order locally.
-   * Online uses Cashfree — never invent a successful charge client-side.
-   */
-  canPlaceDemoOrder: boolean;
   /** Opens Cashfree checkout after create-payment-order. */
   usesCashfree: boolean;
   demoBadge?: string;
@@ -23,9 +18,8 @@ export const CHECKOUT_PAYMENT_METHODS: readonly CheckoutPaymentMethod[] = [
   {
     id: 'cod',
     title: 'Cash on Delivery',
-    subtitle: 'Pay cash or UPI when groceries arrive',
+    subtitle: 'Development test only',
     icon: 'box',
-    canPlaceDemoOrder: true,
     usesCashfree: false,
   },
   {
@@ -33,7 +27,6 @@ export const CHECKOUT_PAYMENT_METHODS: readonly CheckoutPaymentMethod[] = [
     title: 'Pay online',
     subtitle: 'UPI, cards & net banking · secured by Cashfree',
     icon: 'card',
-    canPlaceDemoOrder: false,
     usesCashfree: true,
   },
 ] as const;

@@ -127,7 +127,7 @@ export function screenAfterCustomerCall(
   if (result.next === 'otp' && (step === 'send' || step === 'register')) {
     return 'otp';
   }
-  if (step === 'verify' && result.localLogin === 'temporary-ui') {
+  if (step === 'verify' && result.confirmed && result.next === 'home' && result.temporaryLogin) {
     return 'home';
   }
   return 'stay';

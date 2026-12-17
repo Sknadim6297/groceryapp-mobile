@@ -47,7 +47,7 @@ export function PaymentPendingScreen() {
   const { width } = useWindowDimensions();
   const contentWidth = Math.min(width, homeLayout.maxWidth);
   const { hydrated, session, devSession } = useAuthSession();
-  const { isBuyNow, clearBuyNow, clearCart } = useMockCart();
+  const { isBuyNow, clearBuyNow, clearPurchasedItems, completeServerOrder } = useMockCart();
   const { recordVerifiedPaidOrder, findOrder } = usePreviewSession();
   const params = useLocalSearchParams<{
     orderId?: string | string[];
@@ -109,10 +109,13 @@ export function PaymentPendingScreen() {
             }),
           );
         }
-        if (isBuyNow) {
+        if (isBuyNow || pending?.isBuyNow) {
           clearBuyNow();
         } else {
-          clearCart();
+          await completeServerOrder(verifiedOrderId);
+          clearPurchasedItems(
+            (pending?.itemSummary ?? []).map(({ id, quantity }) => ({ id, quantity })),
+          );
         }
         await clearPendingPayment(verifiedOrderId);
         router.replace({
@@ -126,7 +129,7 @@ export function PaymentPendingScreen() {
         });
       });
     },
-    [amount, clearBuyNow, clearCart, currency, findOrder, isBuyNow, recordVerifiedPaidOrder],
+    [amount, clearBuyNow, clearPurchasedItems, completeServerOrder, currency, findOrder, isBuyNow, recordVerifiedPaidOrder],
   );
 
   const routeForOutcome = useCallback(

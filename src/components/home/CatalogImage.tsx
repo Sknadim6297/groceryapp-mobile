@@ -1,5 +1,5 @@
 import { Image, type ImageContentFit, type ImageSource, type ImageStyle } from 'expo-image';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -22,6 +22,7 @@ type CatalogImageProps = {
    * load/fail state resets when a different product reuses the same native view.
    */
   identityKey?: string;
+  errorFallback?: ReactNode;
 };
 
 /**
@@ -34,6 +35,7 @@ export function CatalogImage({
   label,
   contentFit = 'contain',
   identityKey,
+  errorFallback,
 }: CatalogImageProps) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -66,6 +68,9 @@ export function CatalogImage({
   }
 
   if (failed || (remote && !usable)) {
+    if (errorFallback != null) {
+      return <>{errorFallback}</>;
+    }
     return (
       <View
         style={[style, styles.fallback]}

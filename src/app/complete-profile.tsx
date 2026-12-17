@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { router, useIsFocused } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -55,7 +55,7 @@ export default function CompleteProfileScreen() {
   const { customer: remembered } = useRememberedCustomer();
   const [nameCleared, setNameCleared] = useState(false);
   const { showToast } = useToast();
-  const rememberedName = remembered?.name.trim() ?? '';
+  const rememberedName = remembered?.mobile === nationalNumber ? remembered.name.trim() : '';
   const nameValue = draft.fullName.length > 0 ? draft.fullName : nameCleared ? '' : rememberedName;
   const [submitting, setSubmitting] = useState(false);
   const [registrationSent, setRegistrationSent] = useState(false);
@@ -71,6 +71,11 @@ export default function CompleteProfileScreen() {
   const signedIn = Boolean(session) || canUseDevelopmentHome(devSession);
   const finishingRegistration = isDevOtpEnabled() && devSession?.destination === 'complete-profile';
   const profileReady = signedIn || finishingRegistration || (mobileReady && standing !== 'unknown');
+  const registrationRevision = useRef(0);
+
+  useEffect(() => () => {
+    registrationRevision.current += 1;
+  }, [focused, nationalNumber]);
 
   useEffect(() => {
     if (!focused || !hydrated || profileReady) {
@@ -173,6 +178,8 @@ export default function CompleteProfileScreen() {
 
     setSubmitting(true);
     setNotice(null);
+    const revision = ++registrationRevision.current;
+    const isCurrent = () => revision === registrationRevision.current;
     try {
       const result = await submitRegistrationThenOtp({
         mobile: nationalNumber,
@@ -182,6 +189,7 @@ export default function CompleteProfileScreen() {
         location: confirmed,
         mobileVerification,
       });
+      if (!isCurrent()) return;
       if (!result.ok) {
         if (result.reason === 'already-registered') {
           showToast('info', ALREADY_REGISTERED_LOGIN_MESSAGE);
@@ -189,8 +197,7 @@ export default function CompleteProfileScreen() {
           setStanding('registered');
           setOtpDispatched(false);
           setMobileVerification(null);
-          void clearMobileOtpVerification();
-          clearAuthSession();
+          await clearAuthSession();
           draft.clearDraft();
           clearDelivery();
           setRegistrationSent(false);
@@ -224,13 +231,13 @@ export default function CompleteProfileScreen() {
         return;
       }
       if (result.next === 'home' && result.temporaryLogin) {
-        const saved = await signIn(result.temporaryLogin);
+        const saved = await signIn(result.temporaryLogin, isCurrent);
+        if (!isCurrent()) return;
         if (!saved) {
           showToast('warning', 'Registration succeeded, but this sign-in could not be saved on this device.');
           return;
         }
         setMobileVerification(null);
-        void clearMobileOtpVerification();
         router.replace('/home');
         return;
       }

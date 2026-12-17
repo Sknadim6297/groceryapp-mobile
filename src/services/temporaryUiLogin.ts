@@ -2,7 +2,9 @@ import { hasSuccessStatus } from '@/services/api/interpretCustomerResponse';
 import type { CustomerApiResult, TemporaryUiLogin } from '@/types/customerApi';
 import { nationalMobile } from '@/services/rememberedCustomer';
 
-const STORAGE_KEY = 'groceryapp.temporary-ui-login';
+// Do not restore records minted by the earlier, less strict verification flow.
+const STORAGE_KEY = 'groceryapp.temporary-ui-login.v2';
+const LEGACY_STORAGE_KEY = 'groceryapp.temporary-ui-login';
 const BLOCKED_MESSAGE = /customer is not registered|already registered|duplicate mobile|mobile number already|invalid otp|incorrect otp|otp expired|otp is expired|expired otp|already used|otp (has been |is |was )?sent|verification code (has been |is |was )?sent|code (has been |is |was )?sent/i;
 
 type LoginStore = {
@@ -66,7 +68,7 @@ export function buildTemporaryUiLogin(requestedMobile: string, customer?: { mobi
   }
   if (customer) {
     const returned = nationalMobile(customer.mobile);
-    if (returned && returned !== requested) {
+    if (returned !== requested) {
       return null;
     }
   }
@@ -176,28 +178,34 @@ export async function saveTemporaryUiLogin(login: TemporaryUiLogin): Promise<boo
 }
 
 export async function clearTemporaryUiLogin(): Promise<void> {
-  await store.remove();
+  try {
+    await store.remove();
+  } catch {
+    // If deletion alone fails, invalidate the record so it cannot restore a login.
+    await store.write('');
+  }
 }
 
 export async function secureTemporaryLoginStore(): Promise<LoginStore> {
-  try {
-    const SecureStore = await import('expo-secure-store');
-    return {
-      async read() {
-        return SecureStore.getItemAsync(STORAGE_KEY);
-      },
-      async write(value) {
-        await SecureStore.setItemAsync(STORAGE_KEY, value);
-      },
-      async remove() {
-        await SecureStore.deleteItemAsync(STORAGE_KEY);
-      },
-    };
-  } catch {
-    return memoryStore;
-  }
+  const SecureStore = await import('expo-secure-store');
+  return {
+    async read() {
+      return SecureStore.getItemAsync(STORAGE_KEY);
+    },
+    async write(value) {
+      await SecureStore.setItemAsync(STORAGE_KEY, value);
+    },
+    async remove() {
+      await SecureStore.deleteItemAsync(STORAGE_KEY);
+    },
+  };
 }
 
 export async function activateDeviceTemporaryLoginStore(): Promise<void> {
   store = await secureTemporaryLoginStore();
+}
+
+export async function clearLegacyTemporaryUiLogin(): Promise<void> {
+  const SecureStore = await import('expo-secure-store');
+  await SecureStore.deleteItemAsync(LEGACY_STORAGE_KEY);
 }

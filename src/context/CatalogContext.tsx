@@ -62,7 +62,7 @@ type CatalogContextValue = {
   /** Categories from GET /api/values/categories (names; images only when small enough). */
   remoteCategories: LiveCategoryRecord[];
   message: string | null;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<DemoProduct[] | null>;
   findProduct: (id: string) => DemoProduct | undefined;
   listShelves: (requestedId?: string) => ShopShelf[];
   relatedProducts: (
@@ -212,12 +212,12 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
   const subcategoryCache = useRef(new Map<string, LiveSubcategoryRecord[]>());
   const subcategoryInFlight = useRef(new Map<string, Promise<LiveSubcategoryRecord[]>>());
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<DemoProduct[] | null> => {
     if (!LIVE_CATALOGUE_CONNECTED) {
       setState({ status: "local" });
       setRemoteCategories([]);
       setHydrated(true);
-      return;
+      return listCatalogProducts();
     }
 
     // Latest-request-wins: cancel any in-flight catalogue download.
@@ -245,11 +245,11 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
     });
 
     if (id !== requestId.current || controller.signal.aborted) {
-      return;
+      return null;
     }
 
     if (result.ok === false && result.cancelled) {
-      return;
+      return null;
     }
 
     if (!result.ok) {
@@ -259,7 +259,7 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
         products: productsFromState(prev),
       }));
       setHydrated(true);
-      return;
+      return null;
     }
 
     setState({ status: "ready", products: result.products });
@@ -275,6 +275,7 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
         }
       },
     );
+    return result.products;
   }, []);
 
   const loadProductGalleryImages = useCallback(
@@ -338,7 +339,8 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
       if (!LIVE_CATALOGUE_CONNECTED || !name) {
         return [];
       }
-      const cacheKey = name.toLowerCase();
+      // Isolate cache by company so store switches never reuse another tenant's rows.
+      const cacheKey = `${PRODUCTS_COMPANY.trim().toLowerCase()}|${name.toLowerCase()}`;
       const cached = subcategoryCache.current.get(cacheKey);
       if (cached) {
         return cached;

@@ -15,6 +15,8 @@ export type DemoProduct = {
   discountLabel?: string;
   /** When false, ADD is blocked. Missing means in stock. */
   available?: boolean;
+  /** Current stock count when the catalogue API exposes it. */
+  stockQuantity?: number;
   /** Live API Category when present. */
   category?: string;
   /** Live API Subcategory when present. */
@@ -25,6 +27,7 @@ export type DemoProduct = {
   subcategoryImage?: ImageSource;
   /** Live API Brand when present. */
   brand?: string;
+  brandImageUrl?: string;
   /** Card photo. Also the first gallery image. */
   image: ImageSource;
   /** Two or more photos for the product page. */

@@ -1,6 +1,6 @@
 import { isRunningInExpoGo } from 'expo';
 import Constants from 'expo-constants';
-import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 import MapView, { PROVIDER_DEFAULT, PROVIDER_GOOGLE, type Region } from 'react-native-maps';
 
@@ -18,38 +18,41 @@ type DeliveryMapProps = {
   showsUserLocation?: boolean;
   /** Fires once when the customer starts dragging the map (lifts the center pin). */
   onDragStart?: () => void;
+  onAvailabilityChange?: (available: boolean) => void;
 };
 
 /** Expo Go never embeds this app's AndroidManifest Maps key. */
 const isExpoGo = isRunningInExpoGo();
 
-function MapFallback({ message }: { message: string }) {
+function MapFallback() {
   return (
     <View style={styles.fallback} accessibilityRole="summary">
       <Text style={styles.fallbackTitle}>Map unavailable</Text>
-      <Text style={styles.fallbackBody}>{message}</Text>
-      <Text style={styles.fallbackHint}>
-        You can still confirm a location from search or GPS using the panel below.
+      <Text style={styles.fallbackBody}>
+        Use search or the current-location button to choose your delivery address.
       </Text>
+      <Text style={styles.fallbackHint}>Your selected address will be saved for checkout.</Text>
       <Text style={styles.attribution}>{GOOGLE_MAPS_ATTRIBUTION}</Text>
     </View>
   );
 }
 
-function missingKeyMessage(): string {
-  if (isExpoGo) {
-    return 'Google Maps needs a development build with your API key (npx expo run:android / EAS). Expo Go cannot use your project key.';
-  }
-  return 'This build has no Google Maps native key. Set GOOGLE_MAPS_ANDROID_API_KEY (.env.local, or an EAS environment variable) and rebuild the app.';
-}
-
 export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(function DeliveryMap(
-  { initialRegion, onRegionChangeComplete, showsUserLocation = false, onDragStart },
+  {
+    initialRegion,
+    onRegionChangeComplete,
+    showsUserLocation = false,
+    onDragStart,
+    onAvailabilityChange,
+  },
   ref,
 ) {
   const mapRef = useRef<MapView | null>(null);
   const [frozenInitial] = useState(() => initialRegion);
   const [crashed, setCrashed] = useState(false);
+  const [mapReady, setMapReady] = useState(false);
+  const [loadTimedOut, setLoadTimedOut] = useState(false);
+  const pendingCamera = useRef<{ region: MapRegion; duration: number } | null>(null);
   const gestureActive = useRef(false);
   // iOS uses Apple Maps (no key, works in Expo Go). Android uses Google Maps with the Maps SDK key.
   const useAppleMaps = Platform.OS === 'ios';
@@ -57,9 +60,31 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
     useAppleMaps ||
     canMountGoogleMapView(Platform.OS, Constants.expoConfig?.extra, { isExpoGo });
 
+  useEffect(() => {
+    if (!hasMapsKey || crashed || loadTimedOut) {
+      onAvailabilityChange?.(false);
+      return;
+    }
+    if (mapReady) {
+      onAvailabilityChange?.(true);
+      return;
+    }
+
+    onAvailabilityChange?.(false);
+    const timeout = setTimeout(() => {
+      setLoadTimedOut(true);
+      onAvailabilityChange?.(false);
+    }, 15_000);
+    return () => clearTimeout(timeout);
+  }, [crashed, hasMapsKey, loadTimedOut, mapReady, onAvailabilityChange]);
+
   useImperativeHandle(ref, () => ({
     animateToRegion(region, duration) {
-      if (crashed) {
+      if (!hasMapsKey || crashed || loadTimedOut) {
+        return;
+      }
+      if (!mapReady) {
+        pendingCamera.current = { region, duration };
         return;
       }
       try {
@@ -70,14 +95,8 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
     },
   }));
 
-  if (!hasMapsKey) {
-    return <MapFallback message={missingKeyMessage()} />;
-  }
-
-  if (crashed) {
-    return (
-      <MapFallback message="The map could not start. You can still pick a location with search or GPS." />
-    );
+  if (!hasMapsKey || crashed || loadTimedOut) {
+    return <MapFallback />;
   }
 
   return (
@@ -91,6 +110,17 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
           showsUserLocation={showsUserLocation}
           showsMyLocationButton={false}
           showsCompass={false}
+          onMapReady={() => {
+            setLoadTimedOut(false);
+            setMapReady(true);
+            const pending = pendingCamera.current;
+            pendingCamera.current = null;
+            if (pending) {
+              requestAnimationFrame(() => {
+                mapRef.current?.animateToRegion(pending.region as Region, pending.duration);
+              });
+            }
+          }}
           rotateEnabled={false}
           pitchEnabled={false}
           onPanDrag={() => {
@@ -138,7 +168,7 @@ const styles = StyleSheet.create({
     fontFamily: fonts.medium,
     fontSize: 13,
     lineHeight: 18,
-    color: colors.danger,
+    color: colors.textSecondary,
     textAlign: 'center',
   },
   fallbackHint: {

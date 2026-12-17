@@ -19,7 +19,6 @@ import { DemoBanner } from '@/components/preview/DemoBanner';
 import { useToast } from '@/components/ui/AppToast';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, radii, space } from '@/constants/theme';
-import { useAuthFlow } from '@/context/AuthFlowContext';
 import { useAuthSession } from '@/context/AuthSessionContext';
 import { useCustomerAccount } from '@/context/CustomerAccountContext';
 import { useCustomerProfile } from '@/context/CustomerProfileContext';
@@ -29,7 +28,6 @@ import { useRememberedCustomer } from '@/context/RememberedCustomerContext';
 import { useSavedAddresses } from '@/context/SavedAddressesContext';
 import { accountRoutes } from '@/navigation/accountRoutes';
 import { profileRoutes } from '@/navigation/profileRoutes';
-import { clearDevTestSession } from '@/services/devOtp';
 import {
   activateDeviceAppSettingsStore,
   DEFAULT_APP_SETTINGS,
@@ -50,7 +48,6 @@ export default function SettingsScreen() {
   const { clearAuthSession } = useAuthSession();
   const { clearAccount } = useCustomerAccount();
   const { clearRememberedCustomer } = useRememberedCustomer();
-  const { setNationalNumber } = useAuthFlow();
   const { clearDraft } = useProfileDraft();
   const { clearDelivery } = useDeliveryLocation();
   const { clearActiveBook } = useSavedAddresses();
@@ -85,22 +82,21 @@ export default function SettingsScreen() {
     }
   }, [showToast]);
 
-  function confirmLogout() {
-    clearSignedInSession({
+  async function confirmLogout() {
+    setLogoutOpen(false);
+    const cleared = await clearSignedInSession({
       clearAuthSession,
       clearAccount,
       clearRememberedCustomer,
-      setNationalNumber,
       clearDraft,
       clearDelivery,
-      clearDevTestSession,
       clearSavedAddresses: clearActiveBook,
       clearCustomerProfile: clearActiveProfile,
       clearPreviewAccountState: () => {
         void clearPreviewAccountState();
       },
     });
-    setLogoutOpen(false);
+    if (!cleared) showToast('warning', 'Signed out, but some sign-in data could not be cleared from this device.');
     router.replace(profileRoutes.login);
   }
 

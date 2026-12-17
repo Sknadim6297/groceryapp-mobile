@@ -24,6 +24,7 @@ type DeliveryMapProps = {
   showsUserLocation?: boolean;
   /** Fires once when the customer starts dragging the map (lifts the center pin). */
   onDragStart?: () => void;
+  onAvailabilityChange?: (available: boolean) => void;
 };
 
 type GoogleMapsNamespace = {
@@ -108,14 +109,14 @@ function loadGoogleMapsScript(apiKey: string): Promise<GoogleMapsNamespace> {
   });
 }
 
-function MapFallback({ message }: { message: string }) {
+function MapFallback() {
   return (
     <View style={styles.fallback} accessibilityRole="summary">
       <Text style={styles.fallbackTitle}>Map unavailable</Text>
-      <Text style={styles.fallbackBody}>{message}</Text>
-      <Text style={styles.fallbackHint}>
-        You can still confirm a location from search or GPS using the panel below.
+      <Text style={styles.fallbackBody}>
+        Use search or the current-location button to choose your delivery address.
       </Text>
+      <Text style={styles.fallbackHint}>Your selected address will be saved for checkout.</Text>
       <Text style={styles.attribution}>{GOOGLE_MAPS_ATTRIBUTION}</Text>
     </View>
   );
@@ -126,7 +127,13 @@ function MapFallback({ message }: { message: string }) {
  * Native Google Maps stays in DeliveryMap.native — camera/region helpers stay in mapRegion.ts.
  */
 export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(function DeliveryMap(
-  { initialRegion, onRegionChangeComplete, showsUserLocation: _showsUserLocation = false, onDragStart },
+  {
+    initialRegion,
+    onRegionChangeComplete,
+    showsUserLocation: _showsUserLocation = false,
+    onDragStart,
+    onAvailabilityChange,
+  },
   ref,
 ) {
   // Callback ref stored in state: the element is only read inside the effect, never during render.
@@ -159,6 +166,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
 
   useEffect(() => {
     if (typeof document === 'undefined' || missingKey || !container) {
+      onAvailabilityChange?.(false);
       return;
     }
 
@@ -167,6 +175,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
     let idleListener: { remove: () => void } | null = null;
     let map: GoogleMapInstance | null = null;
 
+    onAvailabilityChange?.(false);
     void (async () => {
       try {
         const maps = await loadGoogleMapsScript(googleMapsApiKey());
@@ -184,6 +193,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
           fullscreenControl: false,
         });
         mapRef.current = map;
+        onAvailabilityChange?.(true);
 
         let userGesture = false;
         dragListener = maps.event.addListener(map, 'dragstart', () => {
@@ -212,6 +222,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
         });
       } catch {
         if (!cancelled) {
+          onAvailabilityChange?.(false);
           setFailed(true);
         }
       }
@@ -222,19 +233,16 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
       dragListener?.remove();
       idleListener?.remove();
       mapRef.current = null;
+      onAvailabilityChange?.(false);
     };
-  }, [missingKey, container]);
+  }, [missingKey, container, onAvailabilityChange]);
 
   if (missingKey) {
-    return (
-      <MapFallback message="Add EXPO_PUBLIC_GOOGLE_MAPS_API_KEY to .env so the web map can load." />
-    );
+    return <MapFallback />;
   }
 
   if (failed) {
-    return (
-      <MapFallback message="Google Maps could not load. Check the API key, Maps JavaScript API enablement, and billing." />
-    );
+    return <MapFallback />;
   }
 
   return createElement('div', {
@@ -267,7 +275,7 @@ const styles = StyleSheet.create({
     fontFamily: fonts.medium,
     fontSize: 13,
     lineHeight: 18,
-    color: colors.danger,
+    color: colors.textSecondary,
     textAlign: 'center',
   },
   fallbackHint: {

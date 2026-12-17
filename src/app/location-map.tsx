@@ -65,11 +65,11 @@ type GpsIssue = 'denied' | 'services-off' | 'timeout' | 'unavailable' | 'coarse'
 
 const GPS_ISSUE_COPY: Record<GpsIssue, string> = {
   coarse:
-    'Precise location is off, so Android only gave an approximate area (can be 1–3 km away). Turn on "Use precise location" for Mayapur Bazaar, or drag the map so the pin is on your door.',
-  denied: 'Location permission is off. Allow location for Mayapur Bazaar, or move the pin yourself.',
-  'services-off': 'GPS is turned off. Turn on location services, or move the pin yourself.',
-  timeout: 'Could not get a GPS fix in time. Move outdoors and retry, or move the pin yourself.',
-  unavailable: 'Could not read your location. Retry, or move the pin yourself.',
+    'Precise location is off, so Android only gave an approximate area (can be 1–3 km away). Turn on "Use precise location" or search for your address.',
+  denied: 'Location permission is off. Allow location for Mayapur Bazaar or search for your address.',
+  'services-off': 'GPS is turned off. Turn on location services or search for your address.',
+  timeout: 'Could not get a GPS fix in time. Move outdoors and retry, or search for your address.',
+  unavailable: 'Could not read your location. Retry or search for your address.',
 };
 
 function buildInitialRegion(selection: DeliveryLocation | null): MapRegion {
@@ -117,6 +117,7 @@ export default function LocationMapScreen() {
   const [confirming, setConfirming] = useState(false);
   const [pendingRetry, setPendingRetry] = useState<MapRegion | null>(null);
   const [userLocationEnabled, setUserLocationEnabled] = useState(false);
+  const [mapAvailable, setMapAvailable] = useState(false);
 
   // Customer-typed details survive pin moves; they are never derived from GPS or geocoding.
   const [details, setDetails] = useState<DeliveryDetails>(() => deliveryDetailsOf(selection));
@@ -412,7 +413,9 @@ export default function LocationMapScreen() {
       if (outcome.status === 'approximate-permission') {
         showToast(
           'error',
-          outcome.location.fixNote ?? 'Your phone gave an approximate position. Drag the map so the pin is on your door.',
+          mapAvailable
+            ? outcome.location.fixNote ?? 'Your phone gave an approximate position. Adjust the map pin before confirming.'
+            : 'Your phone gave an approximate position. Search for your address or enable precise location before confirming.',
         );
       }
 
@@ -465,7 +468,12 @@ export default function LocationMapScreen() {
       return;
     }
     if (!isValidMapCoordinate(preview.latitude, preview.longitude)) {
-      showToast('error', 'Select a point on the map first.');
+      showToast(
+        'error',
+        mapAvailable
+          ? 'Select a point on the map first.'
+          : 'Choose a location using search or current location first.',
+      );
       return;
     }
     setConfirming(true);
@@ -489,7 +497,12 @@ export default function LocationMapScreen() {
       return;
     }
     if (!isValidMapCoordinate(preview.latitude, preview.longitude)) {
-      showToast('error', 'Select a point on the map first.');
+      showToast(
+        'error',
+        mapAvailable
+          ? 'Select a point on the map first.'
+          : 'Choose a location using search or current location first.',
+      );
       return;
     }
     // Address-book add still needs house/building once; regular delivery pick sets the pin directly.
@@ -522,7 +535,7 @@ export default function LocationMapScreen() {
     (preview?.locality?.trim() ||
       preview?.label?.trim() ||
       preview?.city?.trim() ||
-      (resolving ? 'Finding address…' : 'Move the pin')) ?? 'Move the pin';
+      (resolving ? 'Finding address…' : mapAvailable ? 'Move the pin' : 'Choose a location'));
   const canSet = Boolean(preview) && hasPin && !confirming && !resolving;
 
   const issueMessage = gpsIssue ? GPS_ISSUE_COPY[gpsIssue] : geocodeError;
@@ -530,7 +543,7 @@ export default function LocationMapScreen() {
     ? gpsIssue === 'denied' || gpsIssue === 'services-off' || gpsIssue === 'coarse'
       ? { label: 'Settings', run: () => void Linking.openSettings() }
       : { label: 'Retry', run: () => void goToCurrentLocation() }
-    : pendingRetry
+    : pendingRetry && mapAvailable
       ? { label: 'Retry', run: () => void runReverseGeocode(pendingRetry, 'map') }
       : null;
 
@@ -580,10 +593,14 @@ export default function LocationMapScreen() {
               </View>
             ) : searchOutcome.failed ? (
               <Text accessibilityRole="alert" style={[styles.resultsMessage, styles.resultsError]}>
-                Search unavailable. Drag the map pin instead.
+                Search is unavailable. Try your current location below.
               </Text>
             ) : searchOutcome.results.length === 0 ? (
-              <Text style={styles.resultsMessage}>No places found. Try another area or drag the pin.</Text>
+              <Text style={styles.resultsMessage}>
+                {mapAvailable
+                  ? 'No places found. Try another area or adjust the map.'
+                  : 'No places found. Try another search or use your current location below.'}
+              </Text>
             ) : (
               <ScrollView keyboardShouldPersistTaps="handled" style={styles.resultsScroll}>
                 {searchOutcome.results.map((result) => (
@@ -616,20 +633,23 @@ export default function LocationMapScreen() {
             onRegionChangeComplete={onRegionChangeComplete}
             onDragStart={liftPin}
             showsUserLocation={userLocationEnabled}
+            onAvailabilityChange={setMapAvailable}
           />
 
-          <View pointerEvents="none" style={styles.pinLayer}>
-            <Animated.View style={[styles.pinGroup, { transform: [{ translateY: pinLift }] }]}>
-              <View style={styles.pinTip}>
-                <Text style={styles.pinTipTitle}>Order will be delivered here</Text>
-                <Text style={styles.pinTipSub}>Drag the map to adjust</Text>
-              </View>
-              <View style={styles.pinTipArrow} />
-              <View style={styles.pinHead} />
-              <View style={styles.pinStem} />
-            </Animated.View>
-            <View style={styles.pinShadow} />
-          </View>
+          {mapAvailable ? (
+            <View pointerEvents="none" style={styles.pinLayer}>
+              <Animated.View style={[styles.pinGroup, { transform: [{ translateY: pinLift }] }]}>
+                <View style={styles.pinTip}>
+                  <Text style={styles.pinTipTitle}>Order will be delivered here</Text>
+                  <Text style={styles.pinTipSub}>Drag the map to adjust</Text>
+                </View>
+                <View style={styles.pinTipArrow} />
+                <View style={styles.pinHead} />
+                <View style={styles.pinStem} />
+              </Animated.View>
+              <View style={styles.pinShadow} />
+            </View>
+          ) : null}
 
           {!searchOpen ? (
             <View style={styles.locateWrap} pointerEvents="box-none">
@@ -665,7 +685,10 @@ export default function LocationMapScreen() {
               <Text numberOfLines={2} style={styles.placeSub}>
                 {resolving && preview
                   ? 'Updating address…'
-                  : addressText || 'Drag the map so the pin sits on your door'}
+                  : addressText ||
+                    (mapAvailable
+                      ? 'Drag the map so the pin sits on your door'
+                      : 'Search for an address or use your current location')}
               </Text>
             </View>
             <Pressable

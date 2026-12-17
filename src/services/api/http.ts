@@ -1,6 +1,42 @@
 import { create, isAxiosError } from 'axios';
 
 import { API_BASE_URL, LIVE_API_BASE_URL } from '@/constants/api';
+import { clearAuthSession, loadAuthSession, saveAuthSession } from '@/services/authSession';
+
+let customerRefreshPromise: Promise<string | null> | null = null;
+
+async function refreshCustomerAccessToken(): Promise<string | null> {
+  if (customerRefreshPromise) return customerRefreshPromise;
+  customerRefreshPromise = (async () => {
+    const session = await loadAuthSession();
+    if (!session?.refreshToken) return null;
+    try {
+      const response = await apiClient.post<unknown>('/api/values/customer/refresh', { refreshToken: session.refreshToken });
+      const record = Array.isArray(response.data) ? response.data[0] : response.data;
+      if (!record || typeof record !== 'object') return null;
+      const value = record as Record<string, unknown>;
+      const accessToken = typeof value.accessToken === 'string' ? value.accessToken.trim() : '';
+      const refreshToken = typeof value.refreshToken === 'string' ? value.refreshToken.trim() : '';
+      if (!accessToken || !refreshToken) return null;
+      const expiresInSeconds = typeof value.expiresInSeconds === 'number' ? value.expiresInSeconds : 900;
+      await saveAuthSession({
+        mobile: session.mobile,
+        field: 'accessToken',
+        value: accessToken,
+        refreshToken,
+        expiresAtMs: Date.now() + expiresInSeconds * 1000,
+      });
+      return accessToken;
+    } catch {
+      return null;
+    }
+  })();
+  try {
+    return await customerRefreshPromise;
+  } finally {
+    customerRefreshPromise = null;
+  }
+}
 
 const TIMEOUT_MS = 15000;
 
@@ -18,6 +54,8 @@ function isDevRuntime(): boolean {
 
 /** True when Expo web uses the Metro same-origin proxy instead of the live host. */
 const usesWebDevProxy = isDevRuntime() && isWebRuntime();
+const isAllowedLocalDevelopmentHttpApi =
+  isDevRuntime() && LIVE_API_BASE_URL.startsWith('http://');
 
 const resolvedBaseURL = usesWebDevProxy ? '' : API_BASE_URL;
 
@@ -159,6 +197,10 @@ export type JsonRequestOptions = {
   signal?: AbortSignal;
   /** Per-request timeout; defaults to the shared client timeout (15s). */
   timeoutMs?: number;
+  /** The caller emits its own stricter dev log for this request. */
+  suppressDevLog?: boolean;
+  /** Internal: prevent the refresh retry loop from retrying twice. */
+  skipRefreshRetry?: boolean;
 };
 
 async function requestJson(
@@ -168,7 +210,7 @@ async function requestJson(
   query?: Record<string, string>,
   options?: JsonRequestOptions,
 ): Promise<ApiPostResult> {
-  if (!usesWebDevProxy && !LIVE_API_BASE_URL.startsWith('https://')) {
+  if (!LIVE_API_BASE_URL.startsWith('https://') && !isAllowedLocalDevelopmentHttpApi) {
     return { status: 0, body: { message: 'The API address must use HTTPS.' } };
   }
 
@@ -177,37 +219,77 @@ async function requestJson(
   }
 
   try {
+    let session = await loadAuthSession();
+    if (session?.refreshToken && session.expiresAtMs && session.expiresAtMs - Date.now() < 60_000) {
+      const refreshed = await refreshCustomerAccessToken();
+      if (refreshed) session = await loadAuthSession();
+    }
+    const authorization =
+      session && /accessToken|jwt|bearer|token/i.test(session.field)
+        ? { Authorization: `Bearer ${session.value}` }
+        : undefined;
     const config = {
       params: query,
       signal: options?.signal,
       timeout: options?.timeoutMs,
+      headers: authorization,
     };
     const response =
       method === 'post'
         ? await apiClient.post<unknown>(path, body, {
             signal: options?.signal,
             timeout: options?.timeoutMs,
+            headers: authorization,
           })
         : await apiClient.get<unknown>(path, config);
     const payload = response.data ?? null;
-    logCustomerCall(method.toUpperCase(), path, response.status, payload, 'http');
+    if (response.status === 401 && session?.refreshToken && !options?.skipRefreshRetry) {
+      const refreshed = await refreshCustomerAccessToken();
+      if (refreshed) {
+        const retryResponse = method === 'post'
+          ? await apiClient.post<unknown>(path, body, {
+              signal: options?.signal,
+              timeout: options?.timeoutMs,
+              headers: { Authorization: `Bearer ${refreshed}` },
+            })
+          : await apiClient.get<unknown>(path, {
+              params: query,
+              signal: options?.signal,
+              timeout: options?.timeoutMs,
+              headers: { Authorization: `Bearer ${refreshed}` },
+            });
+        const retryPayload = retryResponse.data ?? null;
+        if (retryResponse.status === 401) await clearAuthSession();
+        return { status: retryResponse.status, body: retryPayload };
+      }
+      await clearAuthSession();
+    } else if (response.status === 401) {
+      await clearAuthSession();
+    }
+    if (!options?.suppressDevLog) {
+      logCustomerCall(method.toUpperCase(), path, response.status, payload, 'http');
+    }
     return { status: response.status, body: payload };
   } catch (error) {
     if (
       options?.signal?.aborted ||
       (isAxiosError(error) && (error.code === 'ERR_CANCELED' || error.name === 'CanceledError'))
     ) {
-      logCustomerCall(method.toUpperCase(), path, 0, { message: 'Request cancelled.' }, 'network');
+      if (!options?.suppressDevLog) {
+        logCustomerCall(method.toUpperCase(), path, 0, { message: 'Request cancelled.' }, 'network');
+      }
       return { status: 0, body: { message: 'Request cancelled.', cancelled: true } };
     }
     const failure = classifyAxiosFailure(error);
-    logCustomerCall(method.toUpperCase(), path, 0, { ...failure.detail, message: failure.message }, failure.category);
+    if (!options?.suppressDevLog) {
+      logCustomerCall(method.toUpperCase(), path, 0, { ...failure.detail, message: failure.message }, failure.category);
+    }
     return { status: 0, body: { message: failure.message } };
   }
 }
 
-export async function postJson(path: string, body: unknown): Promise<ApiPostResult> {
-  return requestJson('post', path, body);
+export async function postJson(path: string, body: unknown, options?: JsonRequestOptions): Promise<ApiPostResult> {
+  return requestJson('post', path, body, undefined, options);
 }
 
 /** Not used for OTP. Send, resend, and verify are POST only. */

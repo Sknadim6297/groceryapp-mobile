@@ -9,7 +9,7 @@
       "distribution": "internal",
       "env": {
         "EXPO_PUBLIC_UI_PREVIEW": "on",
-        "EXPO_PUBLIC_API_BASE_URL": "https://api.supertrading.online",
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.jeepci.com",
         "EXPO_PUBLIC_DEV_OTP": "off",
         "EXPO_PUBLIC_PRODUCTS_COMPANY": "8787888888",
         "EXPO_PUBLIC_CASHFREE_ENV": "sandbox",
@@ -25,7 +25,23 @@
       "environment": "preview",
       "env": {
         "EXPO_PUBLIC_UI_PREVIEW": "on",
-        "EXPO_PUBLIC_API_BASE_URL": "https://api.supertrading.online",
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.jeepci.com",
+        "EXPO_PUBLIC_DEV_OTP": "off",
+        "EXPO_PUBLIC_PRODUCTS_COMPANY": "8787888888",
+        "EXPO_PUBLIC_CASHFREE_ENV": "sandbox",
+        "EXPO_PUBLIC_ENABLE_REAL_PAYMENTS": "off"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "release-apk": {
+      "distribution": "internal",
+      "developmentClient": false,
+      "environment": "production",
+      "env": {
+        "EXPO_PUBLIC_UI_PREVIEW": "off",
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.jeepci.com",
         "EXPO_PUBLIC_DEV_OTP": "off",
         "EXPO_PUBLIC_PRODUCTS_COMPANY": "8787888888",
         "EXPO_PUBLIC_CASHFREE_ENV": "sandbox",
@@ -44,7 +60,7 @@
       "environment": "preview",
       "env": {
         "EXPO_PUBLIC_UI_PREVIEW": "off",
-        "EXPO_PUBLIC_API_BASE_URL": "https://api.supertrading.online",
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.jeepci.com",
         "EXPO_PUBLIC_DEV_OTP": "off",
         "EXPO_PUBLIC_PRODUCTS_COMPANY": "8787888888",
         "EXPO_PUBLIC_CASHFREE_ENV": "sandbox",
@@ -60,10 +76,10 @@
       "environment": "production",
       "env": {
         "EXPO_PUBLIC_UI_PREVIEW": "off",
-        "EXPO_PUBLIC_API_BASE_URL": "https://api.supertrading.online",
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.jeepci.com",
         "EXPO_PUBLIC_DEV_OTP": "off",
         "EXPO_PUBLIC_PRODUCTS_COMPANY": "8787888888",
-        "EXPO_PUBLIC_CASHFREE_ENV": "production",
+        "EXPO_PUBLIC_CASHFREE_ENV": "sandbox",
         "EXPO_PUBLIC_ENABLE_REAL_PAYMENTS": "off"
       },
       "android": {

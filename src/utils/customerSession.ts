@@ -1,11 +1,9 @@
 type SignedInSession = {
   clearAccount: () => void;
-  clearAuthSession: () => void;
+  clearAuthSession: () => Promise<boolean>;
   clearRememberedCustomer: () => void;
-  setNationalNumber: (value: string) => void;
   clearDraft: () => void;
-  clearDelivery: () => void;
-  clearDevTestSession: () => void;
+  clearDelivery: (options?: { memoryOnly?: boolean }) => void;
   clearSavedAddresses?: () => void;
   clearCustomerProfile?: () => void;
   /** Demo coupon / notification inbox — account-adjacent preview state on a shared device. */
@@ -17,15 +15,14 @@ type SignedInSession = {
  * Does not wipe device-wide app settings preferences (order/offer toggles).
  * Nothing here writes a token.
  */
-export function clearSignedInSession(session: SignedInSession): void {
-  session.clearAuthSession();
+export function clearSignedInSession(session: SignedInSession): Promise<boolean> {
+  const storageCleared = session.clearAuthSession();
   session.clearAccount();
   session.clearRememberedCustomer();
-  session.setNationalNumber('');
   session.clearDraft();
-  session.clearDelivery();
-  session.clearDevTestSession();
+  session.clearDelivery({ memoryOnly: true });
   session.clearSavedAddresses?.();
   session.clearCustomerProfile?.();
   session.clearPreviewAccountState?.();
+  return storageCleared;
 }

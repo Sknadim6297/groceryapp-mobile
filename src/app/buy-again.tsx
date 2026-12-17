@@ -1,5 +1,5 @@
 import { Redirect, router, useIsFocused } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -23,13 +23,12 @@ import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
 import { useCatalog } from '@/context/CatalogContext';
-import { useCustomerProfile } from '@/context/CustomerProfileContext';
 import { useMockCart } from '@/context/MockCartContext';
+import { useCustomerOrderHistory } from '@/hooks/useCustomerOrderHistory';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
 import { isProductInStock } from '@/data/resolveWishlistProducts';
 import { profileRoutes } from '@/navigation/profileRoutes';
-import { canUseDevelopmentHome, isDevOtpEnabled } from '@/services/devOtp';
-import { fetchCustomerOrderSummary, type RemoteOrderSummary } from '@/services/ordersApi';
+import { canUseDevelopmentHome } from '@/services/devOtp';
 import { formatRupee } from '@/utils/cartBill';
 
 /**
@@ -41,7 +40,6 @@ export default function BuyAgainScreen() {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
   const { hydrated, session, devSession } = useAuthSession();
-  const { profile } = useCustomerProfile();
   const {
     liveEnabled,
     initialLoading: catalogInitialLoading,
@@ -54,75 +52,8 @@ export default function BuyAgainScreen() {
   } = useCatalog();
   const { add, quantities, totalCount } = useMockCart();
   const { orders: localOrders } = usePreviewSession();
-  const [remoteOrders, setRemoteOrders] = useState<RemoteOrderSummary[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const customerId = session?.customerId?.trim() ?? '';
-  const mobile = profile?.mobile?.trim() || session?.mobile?.trim() || '';
-  const canQueryLive = Boolean(!isDevOtpEnabled() && (customerId || mobile));
-
-  const loadOrders = useCallback(
-    async (options?: { refresh?: boolean; signal?: AbortSignal }) => {
-      if (!canQueryLive) {
-        setRemoteOrders([]);
-        setErrorMessage(null);
-        setLoading(false);
-        setRefreshing(false);
-        return;
-      }
-      if (options?.refresh) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
-      setErrorMessage(null);
-      try {
-        const result = await fetchCustomerOrderSummary({
-          customerId,
-          mobile,
-          signal: options?.signal,
-        });
-        if (options?.signal?.aborted) {
-          return;
-        }
-        if (result.kind === 'ready') {
-          setRemoteOrders(result.orders);
-          setErrorMessage(null);
-        } else if (result.kind === 'empty') {
-          setRemoteOrders([]);
-          setErrorMessage(null);
-        } else {
-          setRemoteOrders([]);
-          setErrorMessage(result.message);
-        }
-      } finally {
-        if (!options?.signal?.aborted) {
-          setLoading(false);
-          setRefreshing(false);
-        }
-      }
-    },
-    [canQueryLive, customerId, mobile],
-  );
-
-  useEffect(() => {
-    if (!hydrated || !focused || !canQueryLive) {
-      return;
-    }
-    let active = true;
-    const controller = new AbortController();
-    void Promise.resolve().then(() => {
-      if (active) {
-        void loadOrders({ signal: controller.signal });
-      }
-    });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [canQueryLive, focused, hydrated, loadOrders]);
+  const { canQueryLive, loadOrders, remoteOrders, loading, refreshing, errorMessage } =
+    useCustomerOrderHistory(focused);
 
   const handleRefresh = useCallback(async () => {
     await Promise.all([

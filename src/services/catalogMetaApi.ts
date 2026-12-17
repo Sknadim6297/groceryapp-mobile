@@ -1,4 +1,5 @@
 import {
+    API_BASE_URL,
     CATEGORIES_API,
     PRODUCT_IMAGES_API,
     SUBCATEGORIES_API,
@@ -18,8 +19,56 @@ import {
 } from "@/utils/productImageSource";
 import type { ImageSource } from "expo-image";
 
-const CATEGORIES_TIMEOUT_MS = 90_000;
-const SUBCATEGORIES_TIMEOUT_MS = 45_000;
+function truthyFlag(value: unknown): boolean {
+  if (value === true || value === 1) {
+    return true;
+  }
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    return normalized === "true" || normalized === "1" || normalized === "yes";
+  }
+  return false;
+}
+
+/** HTTP URI for binary catalog art — expo-image lazy-loads + memory-disk caches. */
+function categoryImageSource(company: string, categoryName: string): ImageSource {
+  const uri =
+    `${API_BASE_URL}${CATEGORIES_API.image}` +
+    `?company=${encodeURIComponent(company)}` +
+    `&category=${encodeURIComponent(categoryName)}`;
+  return { uri, cacheKey: recyclingKeyForImageUri(uri) };
+}
+
+function subcategoryImageSource(
+  company: string,
+  categoryName: string,
+  subcategoryName: string,
+): ImageSource {
+  const uri =
+    `${API_BASE_URL}${SUBCATEGORIES_API.image}` +
+    `?company=${encodeURIComponent(company)}` +
+    `&category=${encodeURIComponent(categoryName)}` +
+    `&subcategory=${encodeURIComponent(subcategoryName)}`;
+  return { uri, cacheKey: recyclingKeyForImageUri(uri) };
+}
+
+function resolveTaxonomyImage(options: {
+  inline: unknown;
+  hasImage: boolean;
+  httpSource: ImageSource;
+}): ImageSource {
+  const bounded = normalizeBoundedCategoryImageSource(options.inline);
+  if (bounded) {
+    return bounded;
+  }
+  if (options.hasImage) {
+    return options.httpSource;
+  }
+  return { uri: "" };
+}
+
+const CATEGORIES_TIMEOUT_MS = 30_000;
+const SUBCATEGORIES_TIMEOUT_MS = 20_000;
 const PRODUCT_IMAGES_TIMEOUT_MS = 60_000;
 
 export type LiveCategoryRecord = {
@@ -123,7 +172,11 @@ export async function fetchCategories(
 
   const response = await getJson(
     CATEGORIES_API.list,
-    { company: trimmed },
+    {
+      company: trimmed,
+      // Names + HasImage only — binary art loads via category-image URLs (no Base64 list).
+      includeImages: "false",
+    },
     { signal: options?.signal, timeoutMs: CATEGORIES_TIMEOUT_MS },
   );
 
@@ -168,12 +221,17 @@ export async function fetchCategories(
       continue;
     }
     seen.add(id);
+    const displayName = titleCaseCategory(name);
+    const hasImage = truthyFlag(record.HasImage ?? record.hasImage);
     categories.push({
       id,
-      name: titleCaseCategory(name),
-      image: normalizeBoundedCategoryImageSource(
-        record.CategoryImage ?? record.categoryImage,
-      ) ?? { uri: "" },
+      name: displayName,
+      image: resolveTaxonomyImage({
+        inline: record.CategoryImage ?? record.categoryImage,
+        hasImage,
+        // Use ERP category name for the binary route match (not title-cased).
+        httpSource: categoryImageSource(trimmed, name),
+      }),
     });
   }
 
@@ -209,7 +267,12 @@ export async function fetchSubcategories(
 
   const response = await getJson(
     SUBCATEGORIES_API.list,
-    { company: trimmedCompany, category: trimmedCategory },
+    {
+      company: trimmedCompany,
+      category: trimmedCategory,
+      // Names + HasImage; chip art via subcategory-image URLs (lazy, cached).
+      includeImages: "false",
+    },
     { signal: options?.signal, timeoutMs: SUBCATEGORIES_TIMEOUT_MS },
   );
 
@@ -259,16 +322,20 @@ export async function fetchSubcategories(
       continue;
     }
     seen.add(id);
+    const hasImage = truthyFlag(record.HasImage ?? record.hasImage);
     subcategories.push({
       id,
       parentId,
       parentName: titleCaseCategory(trimmedCategory),
       name: titleCaseCategory(name),
-      image: normalizeBoundedCategoryImageSource(
-        record.SubcategoryImage ??
+      image: resolveTaxonomyImage({
+        inline:
+          record.SubcategoryImage ??
           record.SubCategoryImage ??
           record.subcategoryImage,
-      ) ?? { uri: "" },
+        hasImage,
+        httpSource: subcategoryImageSource(trimmedCompany, trimmedCategory, name),
+      }),
     });
   }
 

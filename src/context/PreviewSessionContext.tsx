@@ -7,6 +7,8 @@ import {
     type ReactNode,
 } from "react";
 
+import { useAuthSession } from "@/context/AuthSessionContext";
+import { useOwnerScope } from "@/hooks/useOwnerScope";
 import { UI_PREVIEW_MODE } from "@/constants/preview";
 import { DEMO_SEED_ORDERS } from "@/data/demoOrders";
 import type { SimulatedOrder } from "@/types/order";
@@ -40,33 +42,43 @@ type PreviewSessionValue = {
 
 const PreviewSessionContext = createContext<PreviewSessionValue | null>(null);
 
+function initialPreviewOrders(): SimulatedOrder[] {
+  return UI_PREVIEW_MODE
+    ? DEMO_SEED_ORDERS.map((order) => ({ ...order, items: [...order.items] }))
+    : [];
+}
+
 export function PreviewSessionProvider({ children }: { children: ReactNode }) {
-  const [orders, setOrders] = useState<SimulatedOrder[]>(() =>
-    UI_PREVIEW_MODE
-      ? DEMO_SEED_ORDERS.map((order) => ({ ...order, items: [...order.items] }))
-      : [],
-  );
+  const { session, devSession } = useAuthSession();
+  const scope = useOwnerScope(session
+    ? JSON.stringify([session.mobile, session.customerId])
+    : devSession ? `development:${devSession.mobile}` : null);
+  const [activeScope, setActiveScope] = useState(scope);
+  const [orders, setOrders] = useState<SimulatedOrder[]>(initialPreviewOrders);
   const [couponId, setCouponId] = useState<string | null>(null);
+
+  if (activeScope !== scope) {
+    setActiveScope(scope);
+    setOrders(initialPreviewOrders());
+    setCouponId(null);
+  }
 
   useEffect(() => {
     registerPreviewSessionReset(() => {
+      if (!scope.isCurrent()) return;
       setCouponId(null);
-      setOrders(
-        UI_PREVIEW_MODE
-          ? DEMO_SEED_ORDERS.map((order) => ({ ...order, items: [...order.items] }))
-          : [],
-      );
+      setOrders(initialPreviewOrders());
     });
     return () => registerPreviewSessionReset(null);
-  }, []);
+  }, [scope]);
 
   const value = useMemo<PreviewSessionValue>(
     () => ({
       orders,
       couponId,
-      setCouponId,
+      setCouponId: (id) => { if (scope.isCurrent()) setCouponId(id); },
       placeOrder: (order) => {
-        if (!UI_PREVIEW_MODE) {
+        if (!scope.isCurrent() || !UI_PREVIEW_MODE) {
           return;
         }
         setOrders((current) => [
@@ -76,7 +88,7 @@ export function PreviewSessionProvider({ children }: { children: ReactNode }) {
         setCouponId(null);
       },
       recordVerifiedPaidOrder: (order) => {
-        if (!order?.id) {
+        if (!scope.isCurrent() || !order?.id) {
           return;
         }
         setOrders((current) => [
@@ -86,7 +98,7 @@ export function PreviewSessionProvider({ children }: { children: ReactNode }) {
         setCouponId(null);
       },
       cancelOrder: (id, reasonIds) => {
-        if (!UI_PREVIEW_MODE || !id) {
+        if (!scope.isCurrent() || !UI_PREVIEW_MODE || !id) {
           return false;
         }
         const target = orders.find((order) => order.id === id);
@@ -122,7 +134,7 @@ export function PreviewSessionProvider({ children }: { children: ReactNode }) {
         return true;
       },
       requestReturn: (id, payload) => {
-        if (!UI_PREVIEW_MODE || !id) {
+        if (!scope.isCurrent() || !UI_PREVIEW_MODE || !id) {
           return false;
         }
         const target = orders.find((order) => order.id === id);
@@ -163,15 +175,12 @@ export function PreviewSessionProvider({ children }: { children: ReactNode }) {
         return orders.find((order) => order.id === id) ?? null;
       },
       resetPreviewSession: () => {
+        if (!scope.isCurrent()) return;
         setCouponId(null);
-        setOrders(
-          UI_PREVIEW_MODE
-            ? DEMO_SEED_ORDERS.map((order) => ({ ...order, items: [...order.items] }))
-            : [],
-        );
+        setOrders(initialPreviewOrders());
       },
     }),
-    [couponId, orders],
+    [couponId, orders, scope],
   );
 
   return (

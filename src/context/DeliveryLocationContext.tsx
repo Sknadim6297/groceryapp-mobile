@@ -1,7 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Href } from 'expo-router';
 import { Platform } from 'react-native';
 
+import { useCustomerStorageOwner } from '@/hooks/useCustomerStorageOwner';
 import type { LocationIntent } from '@/navigation/locationFlow';
 import {
   activateDeviceConfirmedDeliveryStore,
@@ -36,49 +37,71 @@ type DeliveryLocationContextValue = {
   consumeAddressBookResult: () => void;
   consumeReturnTo: () => Href | null;
   confirmSelection: () => void;
-  applyConfirmed: (location: DeliveryLocation) => void;
-  clearDelivery: () => void;
+  applyConfirmed: (location: DeliveryLocation, options?: { defaultOnly?: boolean }) => void;
+  clearDelivery: (options?: { memoryOnly?: boolean }) => void;
 };
 
 const DeliveryLocationContext = createContext<DeliveryLocationContextValue | null>(null);
 
 export function DeliveryLocationProvider({ children }: { children: ReactNode }) {
-  const [selection, setSelection] = useState<DeliveryLocation | null>(null);
+  const { ready, owner, scope } = useCustomerStorageOwner();
+  const [activeScope, setActiveScope] = useState(scope);
+  const [selection, setSelectionState] = useState<DeliveryLocation | null>(null);
   const [confirmed, setConfirmed] = useState<DeliveryLocation | null>(null);
   const [locationIntent, setLocationIntent] = useState<LocationIntent>('change');
   const [returnTo, setReturnTo] = useState<Href | null>(null);
   const [addressBookPick, setAddressBookPick] = useState(false);
   const [addressBookSelectMode, setAddressBookSelectMode] = useState(false);
   const [addressBookResult, setAddressBookResult] = useState<DeliveryLocation | null>(null);
-  // Restore the last customer-confirmed pin after an app restart (never overwrites a newer pick).
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      if (Platform.OS !== 'web') {
-        await activateDeviceConfirmedDeliveryStore();
-      }
-      const restored = await loadConfirmedDelivery();
-      if (cancelled || !restored) {
-        return;
-      }
-      setConfirmed((current) => current ?? restored);
-      setSelection((current) => current ?? restored);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const clearDelivery = useCallback(() => {
-    void clearConfirmedDelivery();
-    setSelection(null);
+  const selectionEdited = useRef<typeof scope | null>(null);
+  if (activeScope !== scope) {
+    setActiveScope(scope);
+    setSelectionState(null);
     setConfirmed(null);
     setLocationIntent('change');
     setReturnTo(null);
     setAddressBookPick(false);
     setAddressBookSelectMode(false);
     setAddressBookResult(null);
-  }, []);
+  }
+
+  // Restore the last customer-confirmed pin after an app restart (never overwrites a newer pick).
+  useEffect(() => {
+    if (!ready || !owner) return;
+    let cancelled = false;
+    void (async () => {
+      if (Platform.OS !== 'web') {
+        await activateDeviceConfirmedDeliveryStore();
+      }
+      const restored = await loadConfirmedDelivery(owner);
+      if (cancelled || !scope.isCurrent() || selectionEdited.current === scope || !restored) {
+        return;
+      }
+      setConfirmed(restored);
+      setSelectionState(restored);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, owner, scope]);
+
+  const clearDelivery = useCallback((options?: { memoryOnly?: boolean }) => {
+    if (!scope.isCurrent()) return;
+    selectionEdited.current = scope;
+    if (owner && !options?.memoryOnly) void clearConfirmedDelivery(owner);
+    setSelectionState(null);
+    setConfirmed(null);
+    setLocationIntent('change');
+    setReturnTo(null);
+    setAddressBookPick(false);
+    setAddressBookSelectMode(false);
+    setAddressBookResult(null);
+  }, [owner, scope]);
+  const setSelection = useCallback((location: DeliveryLocation | null) => {
+    if (!scope.isCurrent()) return;
+    selectionEdited.current = scope;
+    setSelectionState(location);
+  }, [scope]);
   const beginLocationEdit = useCallback((intent: LocationIntent, options?: BeginLocationEditOptions) => {
     setLocationIntent(intent);
     setReturnTo(options?.returnTo ?? null);
@@ -97,12 +120,13 @@ export function DeliveryLocationProvider({ children }: { children: ReactNode }) 
   }, []);
   const completeAddressBookPick = useCallback(
     (location?: DeliveryLocation | null) => {
+      if (!scope.isCurrent()) return null;
       const picked = location ?? selection;
       setAddressBookPick(false);
       setAddressBookResult(picked);
       return picked;
     },
-    [selection],
+    [scope, selection],
   );
   const consumeAddressBookResult = useCallback(() => {
     setAddressBookResult(null);
@@ -113,14 +137,23 @@ export function DeliveryLocationProvider({ children }: { children: ReactNode }) 
     return next;
   }, [returnTo]);
   const confirmSelection = useCallback(() => {
+    if (!scope.isCurrent()) return;
+    selectionEdited.current = scope;
     setConfirmed(selection);
-  }, [selection]);
-  const applyConfirmed = useCallback((location: DeliveryLocation) => {
-    setSelection(location);
+  }, [scope, selection]);
+  const applyConfirmed = useCallback((location: DeliveryLocation, options?: { defaultOnly?: boolean }) => {
+    if (!scope.isCurrent()) return;
+    if (options?.defaultOnly) {
+      setSelectionState((current) => current ?? location);
+      setConfirmed((current) => current ?? location);
+      return;
+    }
+    selectionEdited.current = scope;
+    setSelectionState(location);
     setConfirmed(location);
     // Saved-book picks are restored by the address book; every other pick is kept on the device.
-    void saveConfirmedDelivery(location);
-  }, []);
+    if (owner) void saveConfirmedDelivery(location, owner);
+  }, [owner, scope]);
   const value = useMemo(
     () => ({
       selection,
@@ -149,6 +182,7 @@ export function DeliveryLocationProvider({ children }: { children: ReactNode }) 
       addressBookPick,
       addressBookSelectMode,
       addressBookResult,
+      setSelection,
       beginLocationEdit,
       beginAddressBookPick,
       clearAddressBookPick,

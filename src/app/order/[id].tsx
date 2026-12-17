@@ -1,5 +1,5 @@
 import { Redirect, router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -51,6 +51,11 @@ function firstParam(value: string | string[] | undefined) {
 }
 
 export default function OrderDetailScreen() {
+  const { session, devSession } = useAuthSession();
+  return <AccountOrderDetail key={JSON.stringify([session?.mobile, session?.customerId, devSession?.mobile])} />;
+}
+
+function AccountOrderDetail() {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
   const { hydrated, session, devSession } = useAuthSession();
@@ -66,16 +71,22 @@ export default function OrderDetailScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [notFoundMessage, setNotFoundMessage] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
 
-  const canQueryLive = Boolean(orderId && !isDevOtpEnabled() && (session || canUseDevelopmentHome(devSession)));
+  const canQueryLive = Boolean(orderId && !isDevOtpEnabled() && session);
+  const customerId = session?.customerId ?? '';
+  const mobile = session?.mobile ?? '';
 
   const loadOrder = useCallback(
-    async (options?: { refresh?: boolean; signal?: AbortSignal }) => {
+    async (options?: { refresh?: boolean }) => {
       if (!canQueryLive) {
         setLoading(false);
         setRefreshing(false);
         return;
       }
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
       if (options?.refresh) {
         setRefreshing(true);
       } else {
@@ -84,8 +95,11 @@ export default function OrderDetailScreen() {
       setErrorMessage(null);
       setNotFoundMessage(null);
       try {
-        const result = await fetchOrderDetails(orderId, { signal: options?.signal });
-        if (options?.signal?.aborted) {
+        const result = await fetchOrderDetails(orderId, {
+          signal: controller.signal,
+          owner: { customerId, mobile },
+        });
+        if (controller.signal.aborted) {
           return;
         }
         if (result.kind === 'ready') {
@@ -94,16 +108,17 @@ export default function OrderDetailScreen() {
           setRemoteOrder(null);
           setNotFoundMessage(result.message);
         } else {
+          setRemoteOrder(null);
           setErrorMessage(result.message);
         }
       } finally {
-        if (!options?.signal?.aborted) {
+        if (!controller.signal.aborted) {
           setLoading(false);
           setRefreshing(false);
         }
       }
     },
-    [canQueryLive, orderId],
+    [canQueryLive, customerId, mobile, orderId],
   );
 
   useEffect(() => {
@@ -111,15 +126,12 @@ export default function OrderDetailScreen() {
       return;
     }
     let active = true;
-    const controller = new AbortController();
     void Promise.resolve().then(() => {
-      if (active) {
-        void loadOrder({ signal: controller.signal });
-      }
+      if (active) void loadOrder();
     });
     return () => {
       active = false;
-      controller.abort();
+      request.current?.abort();
     };
   }, [canQueryLive, hydrated, loadOrder]);
 

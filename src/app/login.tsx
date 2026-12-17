@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { Redirect, router, useIsFocused } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -22,6 +22,9 @@ import { useToast } from '@/components/ui/AppToast';
 import { colors, fonts } from '@/constants/theme';
 import { useAuthFlow } from '@/context/AuthFlowContext';
 import { useAuthSession } from '@/context/AuthSessionContext';
+import { useCustomerAccount } from '@/context/CustomerAccountContext';
+import { useDeliveryLocation } from '@/context/DeliveryLocationContext';
+import { useProfileDraft } from '@/context/ProfileDraftContext';
 import { useRememberedCustomer } from '@/context/RememberedCustomerContext';
 import { sendCustomerOtp } from '@/services/customerAuth';
 import { canUseDevelopmentHome, clearDevTestOtp, isDevOtpEnabled, issueDevTestOtp } from '@/services/devOtp';
@@ -44,12 +47,17 @@ export default function LoginScreen() {
   const { nationalNumber, setNationalNumber, setStanding, setOtpDispatched, setMobileVerification } = useAuthFlow();
   const focused = useIsFocused();
   const { hydrated, session, devSession } = useAuthSession();
+  const { clearAccount } = useCustomerAccount();
+  const { clearDelivery } = useDeliveryLocation();
+  const { clearDraft } = useProfileDraft();
   const { hydrated: rememberedHydrated, customer: remembered } = useRememberedCustomer();
   const [typedMobile, setTypedMobile] = useState<string | null>(nationalNumber.length > 0 ? nationalNumber : null);
   const mobile = typedMobile ?? (rememberedHydrated ? (remembered?.mobile ?? nationalNumber) : nationalNumber);
   const [touched, setTouched] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const requestRevision = useRef(0);
+  const flowMobile = useRef(nationalNumber);
   const { showToast } = useToast();
   const error = touched
     ? mobile.length === 0
@@ -57,7 +65,12 @@ export default function LoginScreen() {
       : getIndiaMobileError(mobile)
     : null;
 
+  useEffect(() => () => {
+    requestRevision.current += 1;
+  }, []);
+
   function onChangeMobile(next: string) {
+    requestRevision.current += 1;
     setTypedMobile(next);
     setNationalNumber(next);
     setNotice(null);
@@ -80,6 +93,13 @@ export default function LoginScreen() {
       return;
     }
 
+    const revision = ++requestRevision.current;
+    if (flowMobile.current && flowMobile.current !== mobile) {
+      clearAccount();
+      clearDraft();
+      clearDelivery();
+    }
+    flowMobile.current = mobile;
     setNationalNumber(mobile);
     setSending(true);
     setNotice(null);
@@ -100,7 +120,7 @@ export default function LoginScreen() {
         void clearMobileOtpVerification();
         showToast('info', 'Development OTP ready — Demo / Development only. No SMS was sent.');
         setTimeout(() => {
-          router.push('/otp');
+          if (revision === requestRevision.current) router.push('/otp');
           setSending(false);
         }, 60);
         return;
@@ -114,6 +134,10 @@ export default function LoginScreen() {
         prepareAndroidSmsOtpListen();
       }
       const result = await sendCustomerOtp(mobile);
+      if (revision !== requestRevision.current) {
+        stopAndroidSmsOtpListen();
+        return;
+      }
       const screen = screenAfterCustomerCall(result, 'send');
 
       if (screen === 'otp') {
@@ -125,7 +149,7 @@ export default function LoginScreen() {
         void clearMobileOtpVerification();
         showToast('success', result.message || 'OTP sent successfully.');
         setTimeout(() => {
-          router.push('/otp');
+          if (revision === requestRevision.current) router.push('/otp');
           setSending(false);
         }, 60);
         return;
@@ -142,7 +166,7 @@ export default function LoginScreen() {
         void clearMobileOtpVerification();
         setNotice(null);
         setTimeout(() => {
-          router.push('/complete-profile');
+          if (revision === requestRevision.current) router.push('/complete-profile');
           setSending(false);
         }, 60);
         return;

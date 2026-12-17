@@ -49,6 +49,11 @@ function listTitle(address: SavedAddress): string {
 }
 
 export default function AddressesScreen() {
+  const { session, devSession } = useAuthSession();
+  return <AccountAddresses key={JSON.stringify([session?.mobile, session?.customerId, devSession?.mobile])} />;
+}
+
+function AccountAddresses() {
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ mode?: string | string[] }>();

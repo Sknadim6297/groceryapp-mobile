@@ -5,6 +5,8 @@ export type AuthCredential = {
   mobile: string;
   field: string;
   value: string;
+  refreshToken?: string;
+  expiresAtMs?: number;
 };
 
 type SessionStore = {
@@ -75,7 +77,13 @@ export function serializeSession(session: AuthCredential): string | null {
   if (!isUsableSession(session)) {
     return null;
   }
-  return JSON.stringify({ mobile: session.mobile, field: session.field, value: session.value });
+  return JSON.stringify({
+    mobile: session.mobile,
+    field: session.field,
+    value: session.value,
+    refreshToken: session.refreshToken ?? null,
+    expiresAtMs: session.expiresAtMs ?? null,
+  });
 }
 
 export function parseStoredSession(raw: string | null): AuthCredential | null {
@@ -94,7 +102,9 @@ export function parseStoredSession(raw: string | null): AuthCredential | null {
     if (!mobile || !field || !value || !SESSION_KEY.test(field)) {
       return null;
     }
-    return { mobile, field, value };
+    const refreshToken = credentialValue(record.refreshToken) ?? undefined;
+    const expiresAtMs = typeof record.expiresAtMs === 'number' ? record.expiresAtMs : undefined;
+    return { mobile, field, value, refreshToken, expiresAtMs };
   } catch {
     return null;
   }

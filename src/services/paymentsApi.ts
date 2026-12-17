@@ -1,8 +1,10 @@
 import { PAYMENT_API } from '@/constants/api';
+import { PRODUCTS_COMPANY } from '@/constants/liveData';
 import {
   isLiveCashfreeCheckoutBlocked,
   LIVE_PAYMENT_BLOCKED_MESSAGE,
 } from '@/constants/cashfree';
+import { DEVELOPMENT_COD_ENABLED } from '@/constants/preview';
 import { getJson, postJson } from '@/services/api/http';
 import { safeServerMessage } from '@/services/api/interpretCustomerResponse';
 import type {
@@ -161,6 +163,7 @@ export function buildCashfreePaymentRequest(input: {
     product: { id: string; name: string; unit: string; price: number };
     quantity: number;
   }[];
+  isCartCheckout?: boolean;
   extraInstructions?: string;
 }): CashfreePaymentCreateRequest {
   const phone = input.customerPhone.replace(/\D/g, '').slice(-10);
@@ -171,6 +174,8 @@ export function buildCashfreePaymentRequest(input: {
     CustomerName: name,
     CustomerPhone: phone,
     CustomerEmail: input.customerEmail.trim(),
+    CompanyMobile: PRODUCTS_COMPANY,
+    IsCartCheckout: input.isCartCheckout !== false,
     PaymentMode: (input.paymentMode ?? 'ONLINE').trim() || 'ONLINE',
     Currency: (input.currency ?? 'INR').trim() || 'INR',
     Subtotal: roundCurrency(input.bill.itemTotal),
@@ -187,27 +192,21 @@ export function buildCashfreePaymentRequest(input: {
   };
 }
 
-/**
- * POST /api/values/PaymentGatway
- * Sends the documented CashfreePaymentRequest DTO (CartItems, Subtotal, DeliveryCharge,
- * DiscountAmount, TotalAmount, DeliveryAddress) and obtains a Cashfree payment_session_id.
- */
-export async function createCashfreePaymentOrder(
-  request: CashfreePaymentCreateRequest,
-): Promise<CashfreePaymentCreateResult> {
-  if (isLiveCashfreeCheckoutBlocked()) {
-    return { status: 'Failed', message: LIVE_PAYMENT_BLOCKED_MESSAGE };
-  }
+function preparePaymentPayload(request: CashfreePaymentCreateRequest):
+  { payload: CashfreePaymentCreateRequest } | { message: string } {
   const totalAmount = roundCurrency(Number(request.TotalAmount));
   if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
-    return { status: 'Failed', message: 'A valid payable total amount is required.' };
+    return { message: 'A valid payable total amount is required.' };
   }
   const phone = request.CustomerPhone.replace(/\D/g, '').slice(-10);
   if (phone.length < 10) {
-    return { status: 'Failed', message: 'A valid mobile number is required for payment.' };
+    return { message: 'A valid mobile number is required for payment.' };
+  }
+  if (!request.CompanyMobile.trim()) {
+    return { message: 'A valid store is required for checkout.' };
   }
   if (!Array.isArray(request.CartItems) || request.CartItems.length === 0) {
-    return { status: 'Failed', message: 'At least one in-stock cart item is required for payment.' };
+    return { message: 'At least one in-stock cart item is required for payment.' };
   }
   const addr = request.DeliveryAddress;
   if (
@@ -216,7 +215,7 @@ export async function createCashfreePaymentOrder(
     addr.City.trim().length < 2 ||
     normalizePostalCode(addr.Pincode).length !== 6
   ) {
-    return { status: 'Failed', message: 'A complete delivery address with city and 6-digit PIN is required.' };
+    return { message: 'A complete delivery address with city and 6-digit PIN is required.' };
   }
 
   const cartItems = request.CartItems.map((item) => {
@@ -232,7 +231,7 @@ export async function createCashfreePaymentOrder(
     };
   });
   if (cartItems.some((item) => !item.ProductId || !Number.isFinite(item.Quantity) || item.Quantity <= 0 || item.UnitPrice < 0)) {
-    return { status: 'Failed', message: 'One or more cart items are invalid.' };
+    return { message: 'One or more cart items are invalid.' };
   }
 
   const payload: CashfreePaymentCreateRequest = {
@@ -240,6 +239,8 @@ export async function createCashfreePaymentOrder(
     CustomerName: request.CustomerName.trim() || 'Mayapur Bazaar Customer',
     CustomerPhone: phone,
     CustomerEmail: request.CustomerEmail.trim(),
+    CompanyMobile: request.CompanyMobile.trim(),
+    IsCartCheckout: request.IsCartCheckout,
     PaymentMode: request.PaymentMode.trim() || 'ONLINE',
     Currency: request.Currency.trim() || 'INR',
     Subtotal: roundCurrency(Number(request.Subtotal)),
@@ -262,6 +263,129 @@ export async function createCashfreePaymentOrder(
     },
     CartItems: cartItems,
   };
+  return { payload };
+}
+
+let developmentCodAttempted = false;
+
+export function hasSubmittedDevelopmentCod(): boolean {
+  return developmentCodAttempted;
+}
+
+const DIAGNOSTIC_STATUS = new Set([
+  'SUCCESS', 'FAILED', 'ERROR', 'OK', 'CREATED', 'CONFIRMED', 'PLACED', 'APPROVED',
+  'UNPAID', 'PENDING', 'NOT_PAID', 'CASH_DUE', 'DUE', 'PAID', 'COD', 'ONLINE',
+  'CASH_ON_DELIVERY',
+]);
+
+function createCodMessageSanitizer(payload: CashfreePaymentCreateRequest) {
+  const address = payload.DeliveryAddress;
+  const echoedValues = [
+    payload.CustomerId, payload.CustomerName, payload.CustomerPhone, payload.CustomerEmail,
+    address.AddressId, address.ReceiverName, address.ReceiverPhone, address.AddressLine1,
+    address.AddressLine2, address.Landmark, address.City, address.State, address.Pincode,
+    address.DeliveryInstructions,
+  ]
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+
+  return (message: string): string => {
+    let sanitized = message
+      .split(/\r?\n\s*(?:at\s|stack\s*trace|inner\s+exception)/i, 1)[0]
+      .replace(/<[^>]*>/g, ' ');
+    for (const value of echoedValues) {
+      const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      sanitized = sanitized.replace(
+        new RegExp(`(^|[^\\w])${escaped}(?=$|[^\\w])`, 'gi'),
+        '$1[redacted]',
+      );
+    }
+
+    return sanitized
+      .replace(/\b(?:bearer|basic)\s+[A-Za-z0-9._~+\/=-]+/gi, '[redacted credential]')
+      .replace(/\b(?:https?:\/\/|www\.)[^\s<>"']+/gi, '[redacted URL]')
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted email]')
+      .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted credential]')
+      .replace(/\b(?:(?:access|refresh|payment|session)[_ ]?)?(?:otp|token|secret|password|authorization|cookie|session(?:[_ ]?id)?|api[_ ]?key|customer[_ ]?id|order[_ ]?id)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '[redacted sensitive field]')
+      .replace(/(?:\+?\d[ .()-]*){7,}/g, '[redacted number]')
+      .replace(/\b\d{4,}\b/g, '[redacted number]')
+      .replace(/\b[A-Za-z0-9_-]{24,}\b/g, '[redacted identifier]')
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+      .slice(0, 500);
+  };
+}
+
+function redactCodResponse(
+  value: unknown,
+  sanitizeMessage: (message: string) => string,
+  field = '',
+  depth = 0,
+): unknown {
+  if (value == null || typeof value === 'boolean') return value ?? null;
+  if (depth >= 6) return '[truncated]';
+  if (Array.isArray(value)) {
+    return value.slice(0, 10).map((entry) => redactCodResponse(entry, sanitizeMessage, field, depth + 1));
+  }
+  if (typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).slice(0, 40).map(([key, child], index) => {
+      const safeKey = /^[A-Za-z_][A-Za-z0-9_-]{0,47}$/.test(key) && !/\d{5,}/.test(key);
+      const sensitive = /token|secret|pass|otp|auth|cookie|session|address|phone|mobile|email|name|coordinates|latitude|longitude/i.test(key);
+      return [
+        safeKey ? key : `[redacted key ${index + 1}]`,
+        safeKey && !sensitive ? redactCodResponse(child, sanitizeMessage, key, depth + 1) : '[redacted]',
+      ];
+    }));
+  }
+  if (typeof value === 'string' && /^message$/i.test(field)) return sanitizeMessage(value);
+  if (typeof value === 'string' && /^(status|order_?status|payment_?(status|mode|method))$/i.test(field)) {
+    const status = value.trim().toUpperCase().replace(/[ -]+/g, '_');
+    if (DIAGNOSTIC_STATUS.has(status)) return value.trim();
+  }
+  return `[redacted ${typeof value}]`;
+}
+
+/** One explicit test request per app session. Never interprets success or requires a Cashfree session. */
+export async function submitDevelopmentCod(request: CashfreePaymentCreateRequest): Promise<number> {
+  if (!DEVELOPMENT_COD_ENABLED || developmentCodAttempted) {
+    throw new Error('The COD test is unavailable or has already been sent.');
+  }
+  const prepared = preparePaymentPayload({ ...request, PaymentMode: 'COD' });
+  if ('message' in prepared) throw new Error(prepared.message);
+
+  developmentCodAttempted = true;
+  const result = await postJson(PAYMENT_API.create, prepared.payload, { suppressDevLog: true });
+  console.info('[customer-cod-diagnostic]', JSON.stringify({
+    endpoint: PAYMENT_API.create,
+    status: result.status,
+    request: {
+      paymentMode: prepared.payload.PaymentMode,
+      fields: Object.keys(prepared.payload),
+      deliveryAddressFields: Object.keys(prepared.payload.DeliveryAddress),
+      cartItemFields: Object.keys(prepared.payload.CartItems[0] ?? {}),
+    },
+    body: redactCodResponse(result.body, createCodMessageSanitizer(prepared.payload)),
+  }));
+  return result.status;
+}
+
+/**
+ * POST /api/values/PaymentGatway
+ * Sends the documented CashfreePaymentRequest DTO (CartItems, Subtotal, DeliveryCharge,
+ * DiscountAmount, TotalAmount, DeliveryAddress) and obtains a Cashfree payment_session_id.
+ */
+export async function createCashfreePaymentOrder(
+  request: CashfreePaymentCreateRequest,
+): Promise<CashfreePaymentCreateResult> {
+  if (isLiveCashfreeCheckoutBlocked()) {
+    return { status: 'Failed', message: LIVE_PAYMENT_BLOCKED_MESSAGE };
+  }
+  const prepared = preparePaymentPayload(request);
+  if ('message' in prepared) return { status: 'Failed', message: prepared.message };
+  const { payload } = prepared;
+  const totalAmount = payload.TotalAmount;
 
   const result = await postJson(PAYMENT_API.create, payload);
   const record = unwrapPayloadRecord(result.body);

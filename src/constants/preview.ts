@@ -19,5 +19,9 @@ function envEnabled(value: string | undefined): boolean {
 
 export const UI_PREVIEW_MODE = envEnabled(process.env.EXPO_PUBLIC_UI_PREVIEW);
 
+/** Temporary COD probe uses real order data, never preview fixtures. */
+export const DEVELOPMENT_COD_ENABLED =
+  typeof __DEV__ !== 'undefined' && __DEV__ && !UI_PREVIEW_MODE;
+
 /** Visible badge copy so demo surfaces are never mistaken for live commerce. */
 export const DEMO_BANNER_LABEL = 'Demo preview — not a live store order';

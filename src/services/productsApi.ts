@@ -1,4 +1,4 @@
-import { PRODUCTS_API } from '@/constants/api';
+import { API_BASE_URL, PRODUCTS_API } from '@/constants/api';
 import { PRODUCTS_COMPANY } from '@/constants/liveData';
 import { getJson, isCancelledApiResult } from '@/services/api/http';
 import type { DemoProduct } from '@/types/catalog';
@@ -33,6 +33,8 @@ type InFlightEntry = {
 let inFlight: InFlightEntry | null = null;
 
 const FAILURE_STATUS = /^(false|fail|failed|error|invalid)$/i;
+const BRAND_IMAGE_PATH = '/api/values/brand-image';
+const BRAND_IMAGE_VERSION = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -58,6 +60,32 @@ function textField(...values: unknown[]): string | null {
     }
   }
   return null;
+}
+
+function resolveBrandImageUrl(value: unknown): string | null {
+  const imagePath = textField(value);
+  if (!imagePath) {
+    return null;
+  }
+
+  try {
+    const url = new URL(imagePath, `${API_BASE_URL}/`);
+    const company = url.searchParams.get('company');
+    const version = url.searchParams.get('v');
+    if (
+      (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+      url.pathname !== BRAND_IMAGE_PATH ||
+      !company?.trim() ||
+      !version ||
+      !BRAND_IMAGE_VERSION.test(version)
+    ) {
+      return null;
+    }
+
+    return url.toString();
+  } catch {
+    return null;
+  }
 }
 
 function numberField(...values: unknown[]): number | null {
@@ -215,6 +243,9 @@ export function mapProductRecord(value: unknown, options?: MapProductOptions): D
   if (available !== undefined) {
     product.available = available;
   }
+  if (stock !== null && stock >= 0) {
+    product.stockQuantity = stock;
+  }
   if (category) {
     product.category = category;
   }
@@ -231,6 +262,10 @@ export function mapProductRecord(value: unknown, options?: MapProductOptions): D
   const cleanBrand = sanitizeProductBrand(brand);
   if (cleanBrand) {
     product.brand = cleanBrand;
+    const imageUrl = resolveBrandImageUrl(record.BrandImageUrl ?? record.brandImageUrl);
+    if (imageUrl) {
+      product.brandImageUrl = imageUrl;
+    }
   }
 
   return product;

@@ -1,12 +1,10 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Platform } from 'react-native';
 
-import { useAuthSession } from '@/context/AuthSessionContext';
-import { isDevOtpEnabled } from '@/services/devOtp';
+import { useCustomerStorageOwner } from '@/hooks/useCustomerStorageOwner';
 import {
   activateDeviceWishlistStore,
   addWishlistId,
-  clearWishlistForOwner,
   loadWishlistIds,
   removeWishlistId,
   saveWishlistIds,
@@ -28,82 +26,59 @@ type WishlistContextValue = {
 
 const WishlistContext = createContext<WishlistContextValue | null>(null);
 
+const EMPTY_WISHLIST: string[] = [];
+
 export function WishlistProvider({ children }: { children: ReactNode }) {
-  const { hydrated: authHydrated, session, devSession } = useAuthSession();
-  const [hydrated, setHydrated] = useState(false);
-  const [ownerKey, setOwnerKey] = useState<string | null>(null);
-  const [ids, setIds] = useState<string[]>([]);
-  const persistReady = useRef(false);
+  const { ready, owner, scope } = useCustomerStorageOwner();
+  const ownerKey = owner ?? wishlistOwnerKey(null);
+  const [activeScope, setActiveScope] = useState(scope);
+  const [loadedScope, setLoadedScope] = useState<typeof scope | null>(null);
+  const [storedIds, setIds] = useState<string[]>([]);
+  const hydrated = ready && loadedScope === scope;
+  const ids = hydrated ? storedIds : EMPTY_WISHLIST;
 
-  const resolveOwner = useCallback(() => {
-    if (session) {
-      return wishlistOwnerKey({ kind: 'temporary-ui', mobile: session.mobile });
-    }
-    if (isDevOtpEnabled() && devSession) {
-      return wishlistOwnerKey({ kind: 'development-test', mobile: devSession.mobile });
-    }
-    return wishlistOwnerKey(null);
-  }, [devSession, session]);
+  if (activeScope !== scope) {
+    setActiveScope(scope);
+    setIds(EMPTY_WISHLIST);
+  }
 
   useEffect(() => {
-    if (!authHydrated) {
-      return;
-    }
-    let cancelled = false;
-
+    if (!ready) return;
     void (async () => {
-      persistReady.current = false;
-      if (Platform.OS !== 'web') {
-        await activateDeviceWishlistStore();
-      }
-      const nextOwner = resolveOwner();
-      const loaded = await loadWishlistIds(nextOwner);
-      if (cancelled) {
-        return;
-      }
-      setOwnerKey(nextOwner);
+      if (Platform.OS !== 'web') await activateDeviceWishlistStore();
+      const loaded = await loadWishlistIds(ownerKey);
+      if (!scope.isCurrent()) return;
       setIds(loaded);
-      persistReady.current = true;
-      setHydrated(true);
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authHydrated, resolveOwner]);
+      setLoadedScope(scope);
+    })().catch(() => {});
+  }, [ready, ownerKey, scope]);
 
   useEffect(() => {
-    if (!hydrated || !persistReady.current || !ownerKey) {
-      return;
-    }
-    void saveWishlistIds(ownerKey, ids);
+    if (hydrated) void saveWishlistIds(ownerKey, ids).catch(() => {});
   }, [hydrated, ids, ownerKey]);
 
   const isSaved = useCallback((productId: string) => ids.includes(productId.trim()), [ids]);
 
   const toggle = useCallback((productId: string) => {
-    setIds((current) => toggleWishlistId(current, productId));
-  }, []);
+    if (hydrated && scope.isCurrent()) setIds((current) => toggleWishlistId(current, productId));
+  }, [hydrated, scope]);
 
   const add = useCallback((productId: string) => {
-    setIds((current) => addWishlistId(current, productId));
-  }, []);
+    if (hydrated && scope.isCurrent()) setIds((current) => addWishlistId(current, productId));
+  }, [hydrated, scope]);
 
   const remove = useCallback((productId: string) => {
-    setIds((current) => removeWishlistId(current, productId));
-  }, []);
+    if (hydrated && scope.isCurrent()) setIds((current) => removeWishlistId(current, productId));
+  }, [hydrated, scope]);
 
   const clearWishlist = useCallback(() => {
-    setIds([]);
-    if (ownerKey) {
-      void clearWishlistForOwner(ownerKey);
-    }
-  }, [ownerKey]);
+    if (hydrated && scope.isCurrent()) setIds(EMPTY_WISHLIST);
+  }, [hydrated, scope]);
 
   const value = useMemo(
     () => ({
       hydrated,
-      ownerKey,
+      ownerKey: hydrated ? ownerKey : null,
       ids,
       count: ids.length,
       isSaved,

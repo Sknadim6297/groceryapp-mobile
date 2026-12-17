@@ -1,9 +1,9 @@
 import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { Image } from 'expo-image';
 
+import { CatalogImage } from '@/components/home/CatalogImage';
 import { AppIcon } from '@/components/ui/AppIcon';
-import { colors, fonts, radii } from '@/constants/theme';
+import { colors, fonts, radii, shadow } from '@/constants/theme';
 import type { DemoBrand } from '@/types/catalog';
 import { brandInitials } from '@/utils/brandIdentity';
 
@@ -11,13 +11,16 @@ type ProductBrandCardProps = {
   brand: DemoBrand;
 };
 
-function hasVerifiedBrandArtwork(brand: DemoBrand): boolean {
+function hasUsableBrandArtwork(brand: DemoBrand): boolean {
+  if (typeof brand.image === 'number') {
+    return true;
+  }
   return (
     typeof brand.image === 'object' &&
     brand.image != null &&
     'uri' in brand.image &&
     typeof brand.image.uri === 'string' &&
-    /^https?:\/\//i.test(brand.image.uri.trim())
+    brand.image.uri.trim().length > 0
   );
 }
 
@@ -26,7 +29,12 @@ function hasVerifiedBrandArtwork(brand: DemoBrand): boolean {
  * Navigates to brand-scoped Shop listing.
  */
 export function ProductBrandCard({ brand }: ProductBrandCardProps) {
-  const artwork = hasVerifiedBrandArtwork(brand);
+  const artwork = hasUsableBrandArtwork(brand);
+  const initialsFallback = (
+    <Text style={styles.markLetter} accessibilityElementsHidden>
+      {brandInitials(brand.name)}
+    </Text>
+  );
 
   return (
     <Pressable
@@ -46,13 +54,18 @@ export function ProductBrandCard({ brand }: ProductBrandCardProps) {
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}
       testID="product-brand-card">
       <View style={styles.markFrame}>
-        {artwork ? (
-          <Image source={brand.image} style={styles.mark} contentFit="contain" accessible={false} />
-        ) : (
-          <View style={styles.markFallback}>
-            <Text style={styles.markLetter}>{brandInitials(brand.name)}</Text>
-          </View>
-        )}
+        <View style={styles.markPad}>
+          {artwork ? (
+            <CatalogImage
+              source={brand.image}
+              label={brand.name}
+              style={styles.mark}
+              contentFit="contain"
+              identityKey={brand.id}
+              errorFallback={initialsFallback}
+            />
+          ) : initialsFallback}
+        </View>
       </View>
       <View style={styles.copy}>
         <Text numberOfLines={1} style={styles.name}>
@@ -86,26 +99,28 @@ const styles = StyleSheet.create({
   markFrame: {
     width: 48,
     height: 48,
-    borderRadius: 12,
+    borderRadius: 24,
     overflow: 'hidden',
-    backgroundColor: colors.softBackground,
+    backgroundColor: colors.cream,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadow.soft,
+  },
+  markPad: {
+    width: '78%',
+    height: '78%',
     alignItems: 'center',
     justifyContent: 'center',
   },
   mark: {
-    width: '80%',
-    height: '80%',
-  },
-  markFallback: {
     width: '100%',
     height: '100%',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.softYellow,
   },
   markLetter: {
     fontFamily: fonts.bold,
-    fontSize: 16,
+    fontSize: 15,
     color: colors.primaryInk,
   },
   copy: {

@@ -84,6 +84,12 @@ describe('OTP authentication screen routing', () => {
     confirmed: true,
     next: 'home',
     localLogin: 'temporary-ui',
+    temporaryLogin: {
+      basis: 'temporary-ui',
+      mobile: '0000000000',
+      customerId: 'test-customer',
+      name: 'Test Customer',
+    },
   };
 
   it('routes successful send-otp to the OTP screen', () => {

@@ -1,7 +1,14 @@
 const configured = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();
+const isDevelopmentBuild = typeof __DEV__ !== 'undefined' && __DEV__;
+
+if (isDevelopmentBuild && !configured) {
+  throw new Error(
+    'EXPO_PUBLIC_API_BASE_URL must be configured for development; refusing to use the production API.',
+  );
+}
 
 export const LIVE_API_BASE_URL = (
-  configured && configured.length > 0 ? configured : 'https://api.supertrading.online'
+  configured && configured.length > 0 ? configured : 'https://api.jeepci.com'
 ).replace(/\/+$/, '');
 
 
@@ -27,10 +34,14 @@ export const PRODUCTS_API = {
 
 export const CATEGORIES_API = {
   list: '/api/values/categories',
+  /** Binary CatImage — prefer over Base64 list payloads. */
+  image: '/api/values/category-image',
 } as const;
 
 export const SUBCATEGORIES_API = {
   list: '/api/values/subcategories',
+  /** Binary SubcatImage — prefer over Base64 list payloads. */
+  image: '/api/values/subcategory-image',
 } as const;
 
 export const PRODUCT_IMAGES_API = {
@@ -61,4 +72,14 @@ export const PAYMENT_API = {
 export const ORDERS_API = {
   summary: '/api/values/CustomerOrderSummary',
   details: '/api/values/GetOrderDetails',
+} as const;
+
+export const CUSTOMER_CART_API = {
+  get: '/api/cart',
+  add: '/api/cart/items/add',
+  set: '/api/cart/items/set',
+  remove: '/api/cart/items/remove',
+  clear: '/api/cart/clear',
+  merge: '/api/cart/merge',
+  completeOrder: '/api/cart/orders/complete',
 } as const;

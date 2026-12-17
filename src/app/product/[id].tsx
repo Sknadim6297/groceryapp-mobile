@@ -172,7 +172,7 @@ export default function ProductDetailScreen() {
     ? findCatalogueBrand(catalogueProducts, resolved.brand) ?? {
         id: `brand-${resolved.brand!.trim().toLowerCase()}`,
         name: resolved.brand!.trim(),
-        image: { uri: '' },
+        image: { uri: resolved.brandImageUrl ?? '' },
       }
     : null;
   const brandLabel = catalogueBrand?.name ?? (isValidBrandName(resolved.brand) ? resolved.brand!.trim() : null);

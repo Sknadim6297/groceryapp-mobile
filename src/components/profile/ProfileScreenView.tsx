@@ -13,8 +13,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SideMenu } from "@/components/home/SideMenu";
 import { AppIcon, type AppIconName } from "@/components/ui/AppIcon";
+import { useToast } from "@/components/ui/AppToast";
 import { colors, fonts, homeLayout } from "@/constants/theme";
-import { useAuthFlow } from "@/context/AuthFlowContext";
 import { useAuthSession } from "@/context/AuthSessionContext";
 import { useCustomerAccount } from "@/context/CustomerAccountContext";
 import { useCustomerProfile } from "@/context/CustomerProfileContext";
@@ -24,7 +24,7 @@ import { useRememberedCustomer } from "@/context/RememberedCustomerContext";
 import { useSavedAddresses } from "@/context/SavedAddressesContext";
 import { accountRoutes } from "@/navigation/accountRoutes";
 import { profileRoutes } from "@/navigation/profileRoutes";
-import { canUseDevelopmentHome, clearDevTestSession, isDevOtpEnabled } from "@/services/devOtp";
+import { canUseDevelopmentHome, isDevOtpEnabled } from "@/services/devOtp";
 import { activeLoginForDisplay, displayCustomer } from "@/services/rememberedCustomer";
 import { clearPreviewAccountState } from "@/utils/clearPreviewAccountState";
 import { clearSignedInSession } from "@/utils/customerSession";
@@ -45,7 +45,7 @@ export function ProfileScreenView() {
   const { customer: remembered, clearRememberedCustomer } =
     useRememberedCustomer();
   const { account, clearAccount } = useCustomerAccount();
-  const { setNationalNumber } = useAuthFlow();
+  const { showToast } = useToast();
   const { clearDraft } = useProfileDraft();
   const { clearDelivery } = useDeliveryLocation();
   const { clearActiveBook } = useSavedAddresses();
@@ -89,22 +89,21 @@ export function ProfileScreenView() {
     router.navigate("/home");
   }
 
-  function confirmLogout() {
-    clearSignedInSession({
+  async function confirmLogout() {
+    setLogoutOpen(false);
+    const cleared = await clearSignedInSession({
       clearAuthSession,
       clearAccount,
       clearRememberedCustomer,
-      setNationalNumber,
       clearDraft,
       clearDelivery,
-      clearDevTestSession,
       clearSavedAddresses: clearActiveBook,
       clearCustomerProfile: clearActiveProfile,
       clearPreviewAccountState: () => {
         void clearPreviewAccountState();
       },
     });
-    setLogoutOpen(false);
+    if (!cleared) showToast("warning", "Signed out, but some sign-in data could not be cleared from this device.");
     router.replace(profileRoutes.login);
   }
 
@@ -182,7 +181,7 @@ export function ProfileScreenView() {
           />
           <OptionRow
             icon="heart"
-            title="My Wishlist"
+            title="Wishlist"
             onPress={() => router.push(profileRoutes.wishlist)}
           />
           <OptionRow

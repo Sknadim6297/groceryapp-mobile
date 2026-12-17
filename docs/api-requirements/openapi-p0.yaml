@@ -9,7 +9,7 @@ info:
   contact:
     name: MayapurBazaar Frontend Audit
 servers:
-  - url: https://api.supertrading.online
+  - url: https://api.jeepci.com
     description: Live host (default EXPO_PUBLIC_API_BASE_URL)
 tags:
   - name: AuthLegacy

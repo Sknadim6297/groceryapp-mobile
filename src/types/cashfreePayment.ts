@@ -34,6 +34,8 @@ export type CashfreePaymentCreateRequest = {
   CustomerName: string;
   CustomerPhone: string;
   CustomerEmail: string;
+  CompanyMobile: string;
+  IsCartCheckout: boolean;
   PaymentMode: string;
   Currency: string;
   Subtotal: number;
@@ -110,6 +112,8 @@ export type PendingPaymentSnapshot = {
   deliveryCoordinates?: { latitude: number; longitude: number };
   /** Customer-confirmed delivery details for the driver (kept locally until the order API accepts them). */
   deliveryHandoff?: DeliveryHandoff;
+  /** Buy Now orders must not remove matching products from the persistent cart on resume. */
+  isBuyNow?: boolean;
   itemSummary: { id: string; name: string; quantity: number; unit?: string }[];
   /** Prevents double Pay Now for the same session. */
   submitToken: string;

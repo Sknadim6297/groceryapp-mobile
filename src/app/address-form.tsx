@@ -48,7 +48,7 @@ export default function AddressFormScreen() {
   const editId = firstParam(params.id);
   const selectMode = firstParam(params.mode) === 'select';
   const { hydrated: authHydrated, session, devSession } = useAuthSession();
-  const { hydrated, addresses } = useSavedAddresses();
+  const { hydrated, addresses, ownerKey } = useSavedAddresses();
   const existing = editId ? addresses.find((address) => address.id === editId) : undefined;
 
   if (!authHydrated || !hydrated) {
@@ -77,7 +77,7 @@ export default function AddressFormScreen() {
 
   return (
     <AddressFormBody
-      key={editId ?? 'new'}
+      key={JSON.stringify([ownerKey, editId])}
       editId={editId}
       selectMode={selectMode}
       existing={existing}

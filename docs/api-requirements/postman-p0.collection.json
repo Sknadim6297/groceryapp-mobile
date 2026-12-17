@@ -5,7 +5,7 @@
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
-    { "key": "baseUrl", "value": "https://api.supertrading.online" },
+    { "key": "baseUrl", "value": "https://api.jeepci.com" },
     { "key": "mobile", "value": "9876543210" },
     { "key": "otp", "value": "123456" },
     { "key": "company", "value": "REPLACE_WITH_REAL_COMPANY_ID" },

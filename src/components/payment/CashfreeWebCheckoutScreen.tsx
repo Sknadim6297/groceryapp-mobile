@@ -1,5 +1,5 @@
 import { Redirect, router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type RefObject } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -31,6 +31,20 @@ import {
 
 /** Let the user briefly see Cashfree’s success UI, then hand off to the app. */
 const SUCCESS_HANDOFF_MS = 3000;
+const CompatibleWebView = WebView as unknown as ComponentType<{
+  ref?: RefObject<any>;
+  originWhitelist?: string[];
+  source: { html: string; baseUrl: string };
+  onLoadStart?: () => void;
+  onLoadEnd?: () => void;
+  onNavigationStateChange?: (nav: WebViewNavigation) => void;
+  onMessage?: (event: WebViewMessageEvent) => void;
+  injectedJavaScript?: string;
+  onError?: () => void;
+  onHttpError?: () => void;
+  style?: object;
+  [key: string]: unknown;
+}>;
 
 function firstParam(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
@@ -225,7 +239,7 @@ export function CashfreeWebCheckoutScreen() {
             />
           </View>
         ) : (
-          <WebView
+          <CompatibleWebView
             ref={webRef}
             originWhitelist={['*']}
             source={{

@@ -1,6 +1,6 @@
 import type { ImageSource } from 'expo-image';
 import { router } from 'expo-router';
-import { memo, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -10,12 +10,14 @@ import {
   View,
 } from 'react-native';
 
-import { CatalogImage } from '@/components/home/CatalogImage';
+import {
+  CATALOG_CIRCLE_SIZE,
+  CATALOG_CIRCLE_SIZE_COMPACT,
+  CatalogCircleChip,
+} from '@/components/home/CatalogCircleChip';
 import { SectionHeader } from '@/components/home/SectionHeader';
-import { AppIcon } from '@/components/ui/AppIcon';
-import { LoadingSkeleton } from '@/components/ui/LoadingSkeleton';
 import { HOME_ALL_CATEGORY } from '@/constants/homeCatalogBrowse';
-import { colors, fonts, homeLayout, iconSizes, radii, shadow } from '@/constants/theme';
+import { colors, fonts, homeLayout, radii, shadow } from '@/constants/theme';
 import { useCatalog } from '@/context/CatalogContext';
 import { useOptionalHomeCatalogBrowse } from '@/context/HomeCatalogBrowseContext';
 import { mergeRemoteCategoriesIntoTree } from '@/services/catalogMetaApi';
@@ -30,7 +32,6 @@ import { contentColumnWidth } from '@/utils/contentWidth';
 import { deriveLiveCategoryTree } from '@/utils/liveCatalogMeta';
 import { resolveShopShelfId } from '@/utils/resolveShopShelf';
 
-const ROWS = 2;
 /** Cap All-discovery tiles so Home stays light. */
 const ALL_MAX_TILES = 24;
 /** Prefer a few real children per parent in All mode. */
@@ -44,8 +45,8 @@ type GridTile = {
 };
 
 /**
- * Subcategory discovery strip below the Shop by Category grid.
- * Never repeats main categories — only `/subcategories?category=` children.
+ * Circular subcategory strip under Explore Our Collection.
+ * Loads `/subcategories?category=` children only (never repeats main categories).
  */
 export function HomeSubcategoryStrip() {
   const { width } = useWindowDimensions();
@@ -59,7 +60,8 @@ export function HomeSubcategoryStrip() {
   const selected = browse?.selectedCategory ?? null;
   const isAll = selected?.id === HOME_ALL_CATEGORY.id;
   const content = contentColumnWidth(width);
-  const cardWidth = content < 360 ? 92 : content < 420 ? 98 : 104;
+  const compact = content < 360;
+  const circleSize = compact ? CATALOG_CIRCLE_SIZE_COMPACT : CATALOG_CIRCLE_SIZE;
 
   const liveParents = useMemo(() => {
     if (!liveEnabled) {
@@ -87,13 +89,16 @@ export function HomeSubcategoryStrip() {
       }
       setLoading(true);
       setError(null);
+      setRows([]);
       try {
         if (isAll) {
-          const groups: LiveSubcategoryRecord[][] = [];
+          const mixed: LiveSubcategoryRecord[] = [];
+          const seen = new Set<string>();
           const batchSize = 3;
+          let painted = false;
           for (let offset = 0; offset < liveParents.length; offset += batchSize) {
-            if (cancelled) {
-              return;
+            if (cancelled || mixed.length >= ALL_MAX_TILES) {
+              break;
             }
             const slice = liveParents.slice(offset, offset + batchSize);
             const batchResults = await Promise.all(
@@ -106,7 +111,34 @@ export function HomeSubcategoryStrip() {
                   .slice(0, ALL_PER_PARENT);
               }),
             );
-            groups.push(...batchResults);
+            if (cancelled) {
+              return;
+            }
+            if (browse?.selectedCategory?.id !== HOME_ALL_CATEGORY.id) {
+              return;
+            }
+            for (const group of batchResults) {
+              for (const row of group) {
+                if (seen.has(row.id)) {
+                  continue;
+                }
+                seen.add(row.id);
+                mixed.push(row);
+                if (mixed.length >= ALL_MAX_TILES) {
+                  break;
+                }
+              }
+              if (mixed.length >= ALL_MAX_TILES) {
+                break;
+              }
+            }
+            if (mixed.length > 0) {
+              setRows(mixed.slice());
+              if (!painted) {
+                setLoading(false);
+                painted = true;
+              }
+            }
           }
           if (cancelled) {
             return;
@@ -114,24 +146,7 @@ export function HomeSubcategoryStrip() {
           if (browse?.selectedCategory?.id !== HOME_ALL_CATEGORY.id) {
             return;
           }
-          const mixed: LiveSubcategoryRecord[] = [];
-          const seen = new Set<string>();
-          for (const group of groups) {
-            for (const row of group) {
-              if (seen.has(row.id)) {
-                continue;
-              }
-              seen.add(row.id);
-              mixed.push(row);
-              if (mixed.length >= ALL_MAX_TILES) {
-                break;
-              }
-            }
-            if (mixed.length >= ALL_MAX_TILES) {
-              break;
-            }
-          }
-          setRows(mixed);
+          setRows(mixed.slice(0, ALL_MAX_TILES));
           setLoading(false);
           return;
         }
@@ -188,8 +203,6 @@ export function HomeSubcategoryStrip() {
     }));
   }, [rows, selected]);
 
-  const columns = useMemo(() => chunkIntoColumns(tiles, ROWS), [tiles]);
-
   if (!liveEnabled || !selected) {
     return null;
   }
@@ -211,211 +224,112 @@ export function HomeSubcategoryStrip() {
     setReloadToken((token) => token + 1);
   }
 
-  const heading = isAll ? 'Explore Our Collection' : selected.name;
+  const heading = isAll ? 'All Subcategories' : selected.name;
+  const viewAllLabel = isAll ? 'View All Subcategories' : 'View All';
 
   return (
     <View style={styles.section} testID="home-subcategory-strip">
-      <View style={styles.headerWrap}>
-        <SectionHeader
-          title={heading}
-          onViewAll={() =>
-            isAll
-              ? router.push('/shop')
-              : router.push({
-                  pathname: '/shop',
-                  params: { category: selected.id, parent: selected.name },
-                })
-          }
-        />
-      </View>
-
-      {loading ? (
-        <ScrollView
-          horizontal
-          nestedScrollEnabled
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.row}>
-          {Array.from({ length: 4 }, (_, col) => (
-            <View key={`skel-col-${col}`} style={[styles.column, { width: cardWidth }]}>
-              {Array.from({ length: ROWS }, (_, row) => (
-                <View key={`skel-${col}-${row}`} style={styles.skelCard}>
-                  <LoadingSkeleton height={cardWidth - 26} borderRadius={10} />
-                  <LoadingSkeleton height={12} width="78%" />
-                </View>
-              ))}
-            </View>
-          ))}
-        </ScrollView>
-      ) : error ? (
-        <Pressable
-          onPress={retry}
-          accessibilityRole="button"
-          accessibilityLabel="Retry loading subcategories"
-          style={styles.statusWrap}>
-          <Text style={styles.error}>{error}</Text>
-        </Pressable>
-      ) : tiles.length === 0 ? (
-        <View style={styles.statusWrap}>
-          <Text style={styles.empty} accessibilityRole="text">
-            {isAll
-              ? 'No subcategories published yet for this store.'
-              : 'No subcategories in this category yet.'}
-          </Text>
+      <View style={styles.card}>
+        <View style={styles.headerWrap}>
+          <SectionHeader
+            title={heading}
+            actionLabel={viewAllLabel}
+            onViewAll={() =>
+              isAll
+                ? router.push('/shop')
+                : router.push({
+                    pathname: '/shop',
+                    params: { category: selected.id, parent: selected.name },
+                  })
+            }
+          />
         </View>
-      ) : (
-        <ScrollView
-          horizontal
-          nestedScrollEnabled
-          showsHorizontalScrollIndicator={false}
-          decelerationRate="fast"
-          contentContainerStyle={styles.row}>
-          {columns.map((column, columnIndex) => (
-            <View key={`col-${columnIndex}`} style={[styles.column, { width: cardWidth }]}>
-              {column.map((tile) => (
-                <SubcategoryCard
-                  key={tile.id}
-                  tile={tile}
-                  onPress={() => openTile(tile)}
-                />
-              ))}
-            </View>
-          ))}
-        </ScrollView>
-      )}
+
+        {loading ? (
+          <ScrollView
+            horizontal
+            nestedScrollEnabled
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.row}>
+            {Array.from({ length: 5 }, (_, index) => (
+              <CatalogCircleChip
+                key={`skel-${index}`}
+                label=" "
+                size={circleSize}
+                loading
+                onPress={() => undefined}
+              />
+            ))}
+          </ScrollView>
+        ) : error ? (
+          <Pressable
+            onPress={retry}
+            accessibilityRole="button"
+            accessibilityLabel="Retry loading subcategories"
+            style={styles.statusWrap}>
+            <Text style={styles.error}>{error}</Text>
+          </Pressable>
+        ) : tiles.length === 0 ? (
+          <View style={styles.statusWrap}>
+            <Text style={styles.empty} accessibilityRole="text">
+              {isAll
+                ? 'No subcategories published yet for this store.'
+                : 'No subcategories in this category yet.'}
+            </Text>
+          </View>
+        ) : (
+          <ScrollView
+            horizontal
+            nestedScrollEnabled
+            showsHorizontalScrollIndicator={false}
+            decelerationRate="fast"
+            contentContainerStyle={styles.row}>
+            {tiles.map((tile) => (
+              <CatalogCircleChip
+                key={tile.id}
+                label={tile.name}
+                image={tile.image}
+                size={circleSize}
+                pastel="muted"
+                onPress={() => openTile(tile)}
+                testID={`home-subcategory-${tile.id}`}
+              />
+            ))}
+          </ScrollView>
+        )}
+      </View>
     </View>
   );
 }
 
-type SubcategoryCardProps = {
-  tile: GridTile;
-  onPress: () => void;
-};
-
-const SubcategoryCard = memo(function SubcategoryCard({ tile, onPress }: SubcategoryCardProps) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={tile.name}
-      onPress={onPress}
-      style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-      testID={`home-subcategory-${tile.id}`}>
-      <View style={styles.imageFrame}>
-        {hasUsableImage(tile.image) ? (
-          <CatalogImage
-            source={tile.image}
-            label={tile.name}
-            style={styles.imageFill}
-            contentFit="contain"
-          />
-        ) : (
-          <View style={styles.iconFallback}>
-            <AppIcon name="orders" color={colors.textSecondary} size={iconSizes.action} />
-          </View>
-        )}
-      </View>
-      <Text numberOfLines={2} maxFontSizeMultiplier={1.15} style={styles.cardTitle}>
-        {tile.name}
-      </Text>
-    </Pressable>
-  );
-});
-
-function chunkIntoColumns<T>(items: T[], rows: number): T[][] {
-  if (items.length === 0) {
-    return [];
-  }
-  const columns: T[][] = [];
-  for (let i = 0; i < items.length; i += rows) {
-    columns.push(items.slice(i, i + rows));
-  }
-  return columns;
-}
-
-function hasUsableImage(source: ImageSource | undefined): boolean {
-  if (typeof source === 'number') {
-    return true;
-  }
-  if (
-    typeof source === 'object' &&
-    source != null &&
-    'uri' in source &&
-    typeof source.uri === 'string' &&
-    source.uri.trim().length > 0
-  ) {
-    return true;
-  }
-  return false;
-}
-
 const styles = StyleSheet.create({
   section: {
-    marginTop: 18,
-    gap: 10,
-  },
-  headerWrap: {
+    marginTop: 14,
     paddingHorizontal: homeLayout.gutter,
-  },
-  row: {
-    paddingHorizontal: homeLayout.gutter,
-    gap: 10,
-    paddingBottom: 2,
-  },
-  column: {
-    gap: 10,
   },
   card: {
     backgroundColor: colors.white,
-    borderRadius: radii.sm + 2,
-    borderWidth: 1,
-    borderColor: colors.borderWarm,
-    padding: 8,
-    minHeight: 112,
-    justifyContent: 'space-between',
-    ...shadow.soft,
-  },
-  pressed: {
-    opacity: 0.86,
-    transform: [{ scale: 0.98 }],
-  },
-  imageFrame: {
-    width: '100%',
-    aspectRatio: 1.15,
-    borderRadius: 10,
-    backgroundColor: colors.surfaceMuted,
-    overflow: 'hidden',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  imageFill: {
-    width: '100%',
-    height: '100%',
-  },
-  iconFallback: {
-    width: '100%',
-    height: '100%',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cardTitle: {
-    marginTop: 6,
-    minHeight: 28,
-    fontFamily: fonts.medium,
-    fontSize: 11,
-    lineHeight: 14,
-    color: colors.text,
-    textAlign: 'center',
-  },
-  skelCard: {
-    backgroundColor: colors.white,
-    borderRadius: radii.sm + 2,
+    borderRadius: radii.md,
     borderWidth: 1,
     borderColor: colors.borderSubtle,
-    padding: 8,
-    minHeight: 112,
-    gap: 8,
+    paddingVertical: 14,
+    gap: 12,
+    ...shadow.soft,
+  },
+  headerWrap: {
+    paddingHorizontal: 14,
+  },
+  row: {
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    paddingRight: 18,
+    paddingBottom: 2,
   },
   statusWrap: {
-    paddingHorizontal: homeLayout.gutter,
+    paddingHorizontal: 14,
+    paddingBottom: 4,
   },
   empty: {
     fontFamily: fonts.regular,

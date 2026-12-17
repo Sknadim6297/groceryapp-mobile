@@ -1,5 +1,5 @@
 import { Redirect, router, useIsFocused } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -19,93 +19,21 @@ import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
-import { useCustomerProfile } from '@/context/CustomerProfileContext';
+import { useCustomerOrderHistory } from '@/hooks/useCustomerOrderHistory';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
 import { profileRoutes } from '@/navigation/profileRoutes';
-import { canUseDevelopmentHome, isDevOtpEnabled } from '@/services/devOtp';
-import {
-  fetchCustomerOrderSummary,
-  mergeOrdersForDisplay,
-  type RemoteOrderSummary,
-} from '@/services/ordersApi';
+import { canUseDevelopmentHome } from '@/services/devOtp';
+import { mergeOrdersForDisplay } from '@/services/ordersApi';
 import { filterOrders, isActiveOrder, type OrdersFilterId } from '@/utils/orderListing';
 
 export default function OrdersScreen() {
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
   const { hydrated, session, devSession } = useAuthSession();
-  const { profile } = useCustomerProfile();
   const { orders: localOrders } = usePreviewSession();
   const [filter, setFilter] = useState<OrdersFilterId>('all');
-  const [remoteOrders, setRemoteOrders] = useState<RemoteOrderSummary[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const customerId = session?.customerId?.trim() ?? '';
-  const mobile = profile?.mobile?.trim() || session?.mobile?.trim() || '';
-  const canQueryLive = Boolean(!isDevOtpEnabled() && (customerId || mobile));
-
-  const loadOrders = useCallback(
-    async (options?: { refresh?: boolean; signal?: AbortSignal }) => {
-      if (!canQueryLive) {
-        setRemoteOrders([]);
-        setErrorMessage(null);
-        setLoading(false);
-        setRefreshing(false);
-        return;
-      }
-      if (options?.refresh) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
-      setErrorMessage(null);
-      try {
-        const result = await fetchCustomerOrderSummary({
-          customerId,
-          mobile,
-          signal: options?.signal,
-        });
-        if (options?.signal?.aborted) {
-          return;
-        }
-        if (result.kind === 'ready') {
-          setRemoteOrders(result.orders);
-          setErrorMessage(null);
-        } else if (result.kind === 'empty') {
-          setRemoteOrders([]);
-          setErrorMessage(null);
-        } else {
-          setRemoteOrders([]);
-          setErrorMessage(result.message);
-        }
-      } finally {
-        if (!options?.signal?.aborted) {
-          setLoading(false);
-          setRefreshing(false);
-        }
-      }
-    },
-    [canQueryLive, customerId, mobile],
-  );
-
-  useEffect(() => {
-    if (!hydrated || !focused) {
-      return;
-    }
-    let active = true;
-    const controller = new AbortController();
-    void Promise.resolve().then(() => {
-      if (active) {
-        void loadOrders({ signal: controller.signal });
-      }
-    });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [focused, hydrated, loadOrders]);
+  const { canQueryLive, loadOrders, remoteOrders, loading, refreshing, errorMessage } =
+    useCustomerOrderHistory(focused);
 
   const orders = useMemo(
     () => mergeOrdersForDisplay(remoteOrders, localOrders),

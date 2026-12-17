@@ -124,6 +124,7 @@ export function parsePendingPaymentSnapshot(raw: string | null): PendingPaymentS
       addressLine,
       ...(deliveryCoordinates ? { deliveryCoordinates } : {}),
       ...(deliveryHandoff ? { deliveryHandoff } : {}),
+      isBuyNow: record.isBuyNow === true,
       itemSummary,
       submitToken,
     };

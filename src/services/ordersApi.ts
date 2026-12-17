@@ -2,6 +2,7 @@ import { ORDERS_API } from '@/constants/api';
 import { getJson, isCancelledApiResult } from '@/services/api/http';
 import { safeServerMessage } from '@/services/api/interpretCustomerResponse';
 import { isDevOtpEnabled } from '@/services/devOtp';
+import { nationalMobile } from '@/services/rememberedCustomer';
 import type { CustomerOrder, OrderLine, OrderStatus, SimulatedOrder } from '@/types/order';
 import { deliveryCoordinatesOf } from '@/utils/deliveryCoordinates';
 
@@ -405,9 +406,28 @@ function extractOrderArray(body: unknown): unknown[] | null {
   return null;
 }
 
+type OrderOwner = { customerId: string; mobile: string };
+
+function conflictsWithOwner(entry: Record<string, unknown> | null, owner: OrderOwner): boolean {
+  const customer = asRecord(entry?.Customer ?? entry?.customer);
+  const customerIds = [
+    textField(entry?.CustomerId, entry?.customerId, entry?.customer_id),
+    textField(customer?.CustomerId, customer?.customerId, customer?.customer_id),
+  ];
+  const customerMobiles = [
+    textField(entry?.CustomerMobile, entry?.customerMobile),
+    textField(customer?.Mobile, customer?.mobile),
+  ];
+  return (
+    customerIds.some((id) => Boolean(id && owner.customerId && id !== owner.customerId)) ||
+    customerMobiles.some((mobile) => Boolean(mobile && owner.mobile && nationalMobile(mobile) !== owner.mobile))
+  );
+}
+
 export function parseCustomerOrderSummaryResponse(
   status: number,
   rawBody: unknown,
+  owner?: OrderOwner,
 ): CustomerOrderSummaryResult {
   const body = normalizeBody(rawBody);
   const message = safeServerMessage(body);
@@ -455,6 +475,10 @@ export function parseCustomerOrderSummaryResponse(
     };
   }
 
+  if (owner && [record, ...list.map(asRecord)].some((entry) => conflictsWithOwner(entry, owner))) {
+    return { kind: 'error', orders: [], message: 'Orders could not be verified for your account.' };
+  }
+
   const mapped = list
     .map((entry) => {
       const rec = asRecord(entry);
@@ -477,7 +501,7 @@ export function parseCustomerOrderSummaryResponse(
   };
 }
 
-export function parseOrderDetailsResponse(status: number, rawBody: unknown): OrderDetailsResult {
+export function parseOrderDetailsResponse(status: number, rawBody: unknown, owner?: OrderOwner): OrderDetailsResult {
   const body = normalizeBody(rawBody);
   const message = safeServerMessage(body);
 
@@ -533,6 +557,9 @@ export function parseOrderDetailsResponse(status: number, rawBody: unknown): Ord
     root.DeliveryAddress ?? root.deliveryAddress ?? root.ShippingAddress ?? root.shippingAddress;
 
   const target = nestedOrder ? { ...root, ...nestedOrder } : root;
+  if (owner && (conflictsWithOwner(root, owner) || conflictsWithOwner(nestedOrder, owner))) {
+    return { kind: 'error', message: 'This order could not be verified for your account.' };
+  }
   const mapped = mapOrderRecord(target, companionItems, companionAddress);
   if (!mapped) {
     return {
@@ -580,12 +607,12 @@ export async function fetchCustomerOrderSummary(input: {
   if (isCancelledApiResult(result)) {
     return { kind: 'empty', orders: [], message: 'Cancelled.' };
   }
-  return parseCustomerOrderSummaryResponse(result.status, result.body);
+  return parseCustomerOrderSummaryResponse(result.status, result.body, { customerId, mobile });
 }
 
 export async function fetchOrderDetails(
   orderId: string,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; owner?: OrderOwner },
 ): Promise<OrderDetailsResult> {
   if (isDevOtpEnabled()) {
     return {
@@ -601,7 +628,11 @@ export async function fetchOrderDetails(
   if (isCancelledApiResult(result)) {
     return { kind: 'error', message: 'Cancelled.' };
   }
-  return parseOrderDetailsResponse(result.status, result.body);
+  const detail = parseOrderDetailsResponse(result.status, result.body, options?.owner);
+  if (detail.kind === 'ready' && detail.order.id.toLowerCase() !== id.toLowerCase()) {
+    return { kind: 'error', message: 'The requested order could not be verified.' };
+  }
+  return detail;
 }
 
 /**

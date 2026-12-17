@@ -1,6 +1,7 @@
 import { Redirect, router, useIsFocused, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   AppState,
   type AppStateStatus,
   KeyboardAvoidingView,
@@ -33,9 +34,10 @@ import {
   LIVE_CASHFREE_CHECKOUT_BLOCKED,
   LIVE_PAYMENT_BLOCKED_MESSAGE,
 } from '@/constants/cashfree';
-import { UI_PREVIEW_MODE } from '@/constants/preview';
+import { DEVELOPMENT_COD_ENABLED, UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
+import { useCatalog } from '@/context/CatalogContext';
 import { useCustomerProfile } from '@/context/CustomerProfileContext';
 import { useDeliveryLocation } from '@/context/DeliveryLocationContext';
 import { useMockCart } from '@/context/MockCartContext';
@@ -54,6 +56,8 @@ import { canUseDevelopmentHome } from '@/services/devOtp';
 import {
   buildCashfreePaymentRequest,
   createCashfreePaymentOrder,
+  hasSubmittedDevelopmentCod,
+  submitDevelopmentCod,
   verifyCashfreePayment,
 } from '@/services/paymentsApi';
 import {
@@ -67,7 +71,6 @@ import { deliveryCoordinatesOf } from '@/utils/deliveryCoordinates';
 import { buildDeliveryHandoff } from '@/utils/deliveryHandoff';
 import {
   buildCheckoutBillForMode,
-  createDemoOrderId,
   isVerifiedPaymentAmountAcceptable,
 } from '@/utils/demoCheckoutBill';
 import {
@@ -94,10 +97,11 @@ export function PaymentScreen() {
 
   const { hydrated: authHydrated, session, devSession } = useAuthSession();
   const { profile } = useCustomerProfile();
-  const { isBuyNow, clearBuyNow, clearCart } = useMockCart();
-  const { known } = useCheckoutLines();
+  const { isBuyNow, clearBuyNow, clearPurchasedItems, completeServerOrder } = useMockCart();
+  const { refresh: refreshCatalog } = useCatalog();
+  const { known, missing } = useCheckoutLines();
   const { confirmed, beginLocationEdit } = useDeliveryLocation();
-  const { couponId, placeOrder, recordVerifiedPaidOrder } = usePreviewSession();
+  const { couponId, recordVerifiedPaidOrder } = usePreviewSession();
   const params = useLocalSearchParams<{
     method?: string | string[];
     instructions?: string | string[];
@@ -116,10 +120,7 @@ export function PaymentScreen() {
   );
 
   const initialMethod = useMemo(() => {
-    if (!UI_PREVIEW_MODE) {
-      return 'online' as const;
-    }
-    return resolveCheckoutPaymentMethodId(params.method, 'cod');
+    return DEVELOPMENT_COD_ENABLED ? resolveCheckoutPaymentMethodId(params.method, 'online') : 'online';
   }, [params.method]);
   const [methodId, setMethodId] = useState<CheckoutPaymentMethodId>(initialMethod);
   const [seenInitialMethod, setSeenInitialMethod] = useState(initialMethod);
@@ -129,10 +130,16 @@ export function PaymentScreen() {
   }
   const [billExpanded, setBillExpanded] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [codAttempted, setCodAttempted] = useState(hasSubmittedDevelopmentCod);
   const [processingOnline, setProcessingOnline] = useState(false);
   const [actionError, setActionError] = useState<ActionError | null>(null);
   const submitLock = useRef(false);
   const activeOrderId = useRef<string | null>(null);
+  const activePurchaseItems = useRef<{
+    orderId: string;
+    isBuyNow: boolean;
+    items: { id: string; name: string; quantity: number; unit?: string }[];
+  } | null>(null);
   /** Native callback and AppState resume can both fire — only route once per attempt. */
   const routedRef = useRef(false);
   const deliveryCoordinates = deliveryCoordinatesOf(confirmed);
@@ -164,7 +171,7 @@ export function PaymentScreen() {
   const bill = buildCheckoutBillForMode(lines, { previewMode: UI_PREVIEW_MODE, discount: couponOff });
   const availableMethods = useMemo(
     () =>
-      UI_PREVIEW_MODE
+      DEVELOPMENT_COD_ENABLED
         ? CHECKOUT_PAYMENT_METHODS
         : CHECKOUT_PAYMENT_METHODS.filter((option) => option.usesCashfree),
     [],
@@ -198,6 +205,8 @@ export function PaymentScreen() {
   const finalizePaidOrder = useCallback(
     async (input: { orderId: string; amount: number; currency: string }) => {
       await finalizeVerifiedCashfreeOrderOnce(input.orderId, async () => {
+        const purchase = activePurchaseItems.current;
+        const purchasedOrder = purchase?.orderId === input.orderId ? purchase : null;
         recordVerifiedPaidOrder(
           buildVerifiedCashfreeOrder({
             orderId: input.orderId,
@@ -206,7 +215,7 @@ export function PaymentScreen() {
             addressLine: confirmed ? formatDeliveryAddress(confirmed) : 'No address selected',
             deliveryCoordinates,
             deliveryHandoff,
-            items: lines.map((line) => ({
+            items: purchasedOrder?.items ?? lines.map((line) => ({
               id: line.product.id,
               name: line.product.name,
               quantity: line.quantity,
@@ -214,11 +223,15 @@ export function PaymentScreen() {
             })),
           }),
         );
-        if (isBuyNow) {
-          clearBuyNow();
-        } else {
-          clearCart();
+        if (purchasedOrder) {
+          if (purchasedOrder.isBuyNow) {
+            clearBuyNow();
+          } else {
+            await completeServerOrder(input.orderId);
+            clearPurchasedItems(purchasedOrder.items);
+          }
         }
+        activePurchaseItems.current = null;
         await clearPendingPayment(input.orderId);
         router.replace({
           pathname: '/payment-success',
@@ -233,11 +246,11 @@ export function PaymentScreen() {
     },
     [
       clearBuyNow,
-      clearCart,
+      clearPurchasedItems,
+      completeServerOrder,
       confirmed,
       deliveryCoordinates,
       deliveryHandoff,
-      isBuyNow,
       lines,
       recordVerifiedPaidOrder,
     ],
@@ -315,101 +328,69 @@ export function PaymentScreen() {
     return () => sub.remove();
   }, [processingOnline, verifyAndRoute]);
 
-  const placeDemoCodOrder = useCallback(() => {
-    if (submitLock.current || submitting) {
-      return;
-    }
-    if (!UI_PREVIEW_MODE) {
+  const confirmDevelopmentCod = useCallback(() => {
+    if (!DEVELOPMENT_COD_ENABLED || submitLock.current || hasSubmittedDevelopmentCod()) return;
+    if (!session || !confirmed || !complete || lines.length === 0) {
       setActionError({
-        title: 'COD not connected live',
-        body: 'Cash on Delivery needs the store place-order API. Use Online Payment (Cashfree), or enable UI preview for a simulated COD order.',
-        actionLabel: 'Use Online Payment',
-        onAction: () => selectMethod('online'),
+        title: 'Cannot send test order',
+        body: 'Sign in and select a complete delivery address and in-stock items first.',
       });
       return;
     }
-    if (lines.length === 0) {
-      setActionError({
-        title: 'Cart is empty',
-        body: 'Add items from the shop before placing an order.',
-        actionLabel: 'Browse shop',
-        onAction: () => router.replace('/shop'),
-      });
-      return;
-    }
-    if (!complete) {
-      setActionError({
-        title: 'Address required',
-        body: 'Add a complete delivery address with city and PIN before placing the order.',
-        actionLabel: 'Add address',
-        onAction: openAddressFlow,
-      });
-      return;
-    }
+
+    const request = buildCashfreePaymentRequest({
+      customerId,
+      customerName,
+      customerPhone,
+      customerEmail,
+      paymentMode: 'COD',
+      currency: 'INR',
+      bill,
+      location: confirmed,
+      lines,
+      isCartCheckout: !isBuyNow,
+      extraInstructions: extraDeliveryInstructions,
+    });
 
     submitLock.current = true;
-    setSubmitting(true);
-    setActionError(null);
-
-    try {
-      const id = createDemoOrderId();
-      placeOrder({
-        id,
-        placedAtLabel: 'Just now · demo',
-        status: 'confirmed',
-        statusDetail: 'Demo confirmation. This order was not sent to a store or payment provider.',
-        statusAt: {
-          placed: 'Just now',
-          confirmed: 'Just now',
+    Alert.alert(
+      'Send COD test order?',
+      'This sends one request to the configured backend and may create a real order in the Admin Panel. The app will not confirm it or clear your cart.',
+      [
+        { text: 'Cancel', style: 'cancel', onPress: () => { submitLock.current = false; } },
+        {
+          text: 'Send test order',
+          onPress: () => {
+            setSubmitting(true);
+            setActionError(null);
+            void (async () => {
+              try {
+                const status = await submitDevelopmentCod(request);
+                setActionError({
+                  title: status ? 'Response captured' : 'No server response',
+                  body: 'Check the development terminal and Admin Panel. Do not retry before checking whether an order was created.',
+                });
+              } catch (error) {
+                setActionError({
+                  title: 'Could not run COD test',
+                  body: hasSubmittedDevelopmentCod()
+                    ? 'Check Admin before trying again. The server may have received the request.'
+                    : error instanceof Error ? error.message : 'Check your cart and delivery details.',
+                });
+              } finally {
+                setCodAttempted(hasSubmittedDevelopmentCod());
+                setSubmitting(false);
+                submitLock.current = false;
+              }
+            })();
+          },
         },
-        addressTitle: confirmed?.label ? `Delivery to ${confirmed.label}` : 'Delivery address',
-        addressLine: confirmed ? formatDeliveryAddress(confirmed) : 'No address selected',
-        items: lines.map((line) => ({
-          id: line.product.id,
-          name: line.product.name,
-          quantity: line.quantity,
-          unit: line.product.unit,
-        })),
-        ...(deliveryCoordinates ? { deliveryCoordinates } : {}),
-        ...(deliveryHandoff ? { deliveryHandoff } : {}),
-        totalAmount: bill.grandTotal,
-        total: bill.grandTotal,
-        paymentLabel: `Demo · ${method.title}`,
-        partner: { name: 'Demo Partner', status: 'Assigned (preview)' },
-      });
-      if (isBuyNow) {
-        clearBuyNow();
-      } else {
-        clearCart();
-      }
-      router.replace({ pathname: '/order-confirmed', params: { id } });
-    } catch {
-      submitLock.current = false;
-      setSubmitting(false);
-      setActionError({
-        title: 'Could not place order',
-        body: 'Something went wrong while saving the demo order. Please try again.',
-        actionLabel: 'Retry',
-        onAction: () => {
-          setActionError(null);
-        },
-      });
-    }
+      ],
+      { cancelable: false },
+    );
   }, [
-    bill.grandTotal,
-    clearBuyNow,
-    clearCart,
-    complete,
-    confirmed,
-    deliveryCoordinates,
-    deliveryHandoff,
-    isBuyNow,
-    lines,
-    method.title,
-    openAddressFlow,
-    placeOrder,
-    selectMethod,
-    submitting,
+    bill, complete, confirmed, customerEmail, customerId, customerName, customerPhone,
+    extraDeliveryInstructions, lines, session,
   ]);
 
   const startOnlinePayment = useCallback(async () => {
@@ -429,6 +410,13 @@ export function PaymentScreen() {
         body: 'Add items from the shop before paying.',
         actionLabel: 'Browse shop',
         onAction: () => router.replace('/shop'),
+      });
+      return;
+    }
+    if (missing.length > 0 || outOfStockCount > 0) {
+      setActionError({
+        title: 'Review unavailable products',
+        body: 'Remove products that are missing or out of stock before paying.',
       });
       return;
     }
@@ -471,6 +459,79 @@ export function PaymentScreen() {
         openAddressFlow();
         return;
       }
+      const currentProducts = await refreshCatalog();
+      if (!currentProducts) {
+        submitLock.current = false;
+        setSubmitting(false);
+        setProcessingOnline(false);
+        setActionError({
+          title: 'Could not refresh products',
+          body: 'Reconnect to the product catalogue and try again so prices and availability can be checked.',
+        });
+        return;
+      }
+      const productsById = new Map(currentProducts.map((product) => [product.id, product]));
+      const revalidatedLines = lines.flatMap((line) => {
+        const product = productsById.get(line.product.id);
+        return product ? [{ product, quantity: line.quantity }] : [];
+      });
+      if (revalidatedLines.length !== lines.length) {
+        submitLock.current = false;
+        setSubmitting(false);
+        setProcessingOnline(false);
+        setActionError({
+          title: 'A product is no longer available',
+          body: 'Review your cart and remove products that are no longer in the catalogue.',
+        });
+        return;
+      }
+      if (revalidatedLines.some(({ product }) => !isProductInStock(product))) {
+        submitLock.current = false;
+        setSubmitting(false);
+        setProcessingOnline(false);
+        setActionError({
+          title: 'A product is out of stock',
+          body: 'Review your cart and remove unavailable products before paying.',
+        });
+        return;
+      }
+      if (revalidatedLines.some(({ product, quantity }) =>
+        product.stockQuantity !== undefined && quantity > product.stockQuantity,
+      )) {
+        submitLock.current = false;
+        setSubmitting(false);
+        setProcessingOnline(false);
+        setActionError({
+          title: 'Not enough stock',
+          body: 'Reduce the quantity of products with limited stock and try again.',
+        });
+        return;
+      }
+      if (revalidatedLines.some((line, index) => line.product.price !== lines[index].product.price)) {
+        submitLock.current = false;
+        setSubmitting(false);
+        setProcessingOnline(false);
+        setActionError({
+          title: 'Product prices changed',
+          body: 'The latest prices are now shown. Review the updated total and try again.',
+        });
+        return;
+      }
+      const revalidatedBillLines = revalidatedLines.map((line) => ({
+        product: line.product,
+        quantity: line.quantity,
+      }));
+      const revalidatedProvisional = buildCheckoutBillForMode(revalidatedBillLines, {
+        previewMode: UI_PREVIEW_MODE,
+        discount: 0,
+      });
+      const revalidatedCouponOff = coupon
+        ? computeDemoCouponDiscount(coupon, revalidatedProvisional.itemTotal)
+        : 0;
+      const revalidatedBill = buildCheckoutBillForMode(revalidatedBillLines, {
+        previewMode: UI_PREVIEW_MODE,
+        discount: revalidatedCouponOff,
+      });
       const created = await createCashfreePaymentOrder(
         buildCashfreePaymentRequest({
           customerId,
@@ -479,9 +540,10 @@ export function PaymentScreen() {
           customerEmail,
           paymentMode: 'ONLINE',
           currency: 'INR',
-          bill,
+          bill: revalidatedBill,
           location: confirmed,
-          lines,
+          lines: revalidatedLines,
+          isCartCheckout: !isBuyNow,
           extraInstructions: extraDeliveryInstructions,
         }),
       );
@@ -500,6 +562,16 @@ export function PaymentScreen() {
       }
 
       activeOrderId.current = created.orderId;
+      activePurchaseItems.current = {
+        orderId: created.orderId,
+        isBuyNow,
+        items: revalidatedLines.map((line) => ({
+          id: line.product.id,
+          name: line.product.name,
+          quantity: line.quantity,
+          unit: line.product.unit,
+        })),
+      };
       await savePendingPayment({
         orderId: created.orderId,
         paymentSessionId: created.paymentSessionId,
@@ -511,7 +583,8 @@ export function PaymentScreen() {
         addressLine: addressLine ?? '',
         ...(deliveryCoordinates ? { deliveryCoordinates } : {}),
         ...(deliveryHandoff ? { deliveryHandoff } : {}),
-        itemSummary: lines.map((line) => ({
+        isBuyNow,
+        itemSummary: revalidatedLines.map((line) => ({
           id: line.product.id,
           name: line.product.name,
           quantity: line.quantity,
@@ -570,6 +643,7 @@ export function PaymentScreen() {
     bill,
     complete,
     confirmed,
+    coupon,
     customerEmail,
     customerId,
     customerName,
@@ -577,9 +651,13 @@ export function PaymentScreen() {
     deliveryCoordinates,
     deliveryHandoff,
     extraDeliveryInstructions,
+    isBuyNow,
     lines,
+    missing,
     openAddressFlow,
+    outOfStockCount,
     processingOnline,
+    refreshCatalog,
     submitting,
     verifyAndRoute,
   ]);
@@ -589,15 +667,15 @@ export function PaymentScreen() {
       void startOnlinePayment();
       return;
     }
-    if (method.canPlaceDemoOrder) {
-      placeDemoCodOrder();
+    if (method.id === 'cod' && DEVELOPMENT_COD_ENABLED) {
+      confirmDevelopmentCod();
       return;
     }
     setActionError({
       title: 'Payment method unavailable',
       body: 'Choose Cash on Delivery or Online Payment.',
     });
-  }, [method.canPlaceDemoOrder, method.usesCashfree, placeDemoCodOrder, startOnlinePayment]);
+  }, [confirmDevelopmentCod, method.id, method.usesCashfree, startOnlinePayment]);
 
   if (authHydrated && focused && !session && !canUseDevelopmentHome(devSession)) {
     return <Redirect href="/login" />;
@@ -611,12 +689,11 @@ export function PaymentScreen() {
         : processingOnline
           ? 'Processing payment…'
           : 'Pay Securely'
-      : method.canPlaceDemoOrder
-        ? 'Place Order'
-        : 'Continue';
+      : codAttempted ? 'COD test already sent' : 'Review COD Test Order';
   const footerEnabled =
     !submitting && !processingOnline && lines.length > 0 &&
-    !(complete && method.usesCashfree && LIVE_CASHFREE_CHECKOUT_BLOCKED);
+    !(complete && method.usesCashfree && LIVE_CASHFREE_CHECKOUT_BLOCKED) &&
+    !(method.id === 'cod' && codAttempted);
 
   const showEmptyCart = lines.length === 0;
 
@@ -651,7 +728,7 @@ export function PaymentScreen() {
               <CheckoutStepStrip active="payment" />
 
               {UI_PREVIEW_MODE ? (
-                <DemoBanner message="COD is simulated in preview. Online payment uses Cashfree sandbox via backend APIs." />
+                <DemoBanner message="Preview checkout. Online payment uses the configured Cashfree integration." />
               ) : LIVE_CASHFREE_CHECKOUT_BLOCKED ? (
                 <View style={styles.liveBanner} accessibilityRole="alert">
                   <AppIcon name="lock" color={colors.danger} size={16} />
@@ -715,8 +792,8 @@ export function PaymentScreen() {
                   <View style={styles.sectionCopy}>
                     <Text style={styles.sectionTitle}>Choose how to pay</Text>
                     <Text style={styles.sectionSub}>
-                      {UI_PREVIEW_MODE
-                        ? 'Cash on delivery or pay online with UPI, cards, and net banking'
+                      {DEVELOPMENT_COD_ENABLED
+                        ? 'Test Cash on Delivery or pay online with UPI, cards, and net banking'
                         : 'UPI, cards, and net banking via Cashfree'}
                     </Text>
                   </View>
@@ -744,11 +821,7 @@ export function PaymentScreen() {
                     </Text>
                     <Text style={styles.detailBody}>
                       {method.id === 'cod'
-                        ? `Keep ${formatRupee(bill.grandTotal)} ready for the delivery partner.${
-                            UI_PREVIEW_MODE
-                              ? ' Preview places a simulated order only.'
-                              : ' Live COD is not published yet — use Pay online for paid checkout.'
-                          }`
+                        ? 'Development test only. Review and confirm before sending one COD request.'
                         : 'We open Cashfree checkout, then confirm only after Mayapur Bazaar servers verify payment.'}
                     </Text>
                   </View>

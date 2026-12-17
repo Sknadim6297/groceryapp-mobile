@@ -128,10 +128,7 @@ export function preferBrandDisplayName(current: string, incoming: string): strin
 
 const EMPTY_MARK = { uri: '' } as const;
 
-/**
- * Unique brands from loaded catalogue products only.
- * No logo API — image is empty; UI must use initials fallback (never product photos).
- */
+/** Unique brands from loaded catalogue products, with optional API-provided logos. */
 export function deriveCatalogueBrands(products: readonly DemoProduct[]): DemoBrand[] {
   const seen = new Map<string, DemoBrand>();
   for (const product of products) {
@@ -139,13 +136,27 @@ export function deriveCatalogueBrands(products: readonly DemoProduct[]): DemoBra
     if (!isValidBrandName(raw)) {
       continue;
     }
-    const id = brandIdFromName(raw!);
-    const existing = seen.get(id);
+    const key = normalizeBrandKey(raw);
+    const existing = seen.get(key);
     if (existing) {
       existing.name = preferBrandDisplayName(existing.name, raw!);
+      if (product.brandImageUrl) {
+        existing.image = { uri: product.brandImageUrl };
+      }
       continue;
     }
-    seen.set(id, { id, name: raw!, image: EMPTY_MARK });
+    seen.set(key, {
+      id: brandIdFromName(raw!),
+      name: raw!,
+      image: product.brandImageUrl ? { uri: product.brandImageUrl } : EMPTY_MARK,
+    });
+  }
+  const ids = new Set<string>();
+  for (const [key, brand] of seen) {
+    if (ids.has(brand.id)) {
+      brand.id += `:${encodeURIComponent(key)}`;
+    }
+    ids.add(brand.id);
   }
   return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -175,6 +186,9 @@ export function findCatalogueBrand(
       match = { id: brandIdFromName(raw!), name: raw!, image: EMPTY_MARK };
     } else {
       match.name = preferBrandDisplayName(match.name, raw!);
+    }
+    if (product.brandImageUrl) {
+      match.image = { uri: product.brandImageUrl };
     }
   }
   return match;

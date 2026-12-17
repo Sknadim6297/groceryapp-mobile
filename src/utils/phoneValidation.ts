@@ -2,7 +2,15 @@ const INDIA_MOBILE_LENGTH = 10;
 const INDIA_MOBILE_PATTERN = /^[6-9]\d{9}$/;
 
 export function sanitizeIndiaMobile(value: string): string {
-  return value.replace(/\D/g, '').slice(0, INDIA_MOBILE_LENGTH);
+  let digits = value.replace(/\D/g, '');
+  // Prefer national 10 digits when country code / trunk prefix is present.
+  // Blind slice(0, 10) turns +91 9000000001 into 9190000000 (allowlist miss).
+  if (digits.length >= 12 && digits.startsWith('91')) {
+    digits = digits.slice(-INDIA_MOBILE_LENGTH);
+  } else if (digits.length === 11 && digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  return digits.slice(0, INDIA_MOBILE_LENGTH);
 }
 
 export function isValidIndiaMobile(value: string): boolean {

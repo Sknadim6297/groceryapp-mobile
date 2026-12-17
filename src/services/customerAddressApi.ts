@@ -2,6 +2,7 @@ import { ADDRESS_API } from '@/constants/api';
 import { getJson, postJson } from '@/services/api/http';
 import { hasSuccessStatus, safeServerMessage } from '@/services/api/interpretCustomerResponse';
 import { isDevOtpEnabled } from '@/services/devOtp';
+import { nationalMobile } from '@/services/rememberedCustomer';
 import type {
   ParsedRemoteAddress,
   RemoteAddressBlock,
@@ -203,6 +204,18 @@ function parseAddressBlock(
   };
 }
 
+function addressResponseRecords(body: unknown): Record<string, unknown>[] {
+  const records: Record<string, unknown>[] = [];
+  for (const entry of Array.isArray(body) ? body : [body]) {
+    const record = asRecord(entry);
+    if (!record) continue;
+    records.push(record);
+    const nested = asRecord(record.Customer ?? record.customer ?? record.Data ?? record.data);
+    if (nested) records.push(nested);
+  }
+  return records;
+}
+
 export function collectRemoteAddresses(body: unknown): ParsedRemoteAddress[] {
   const out: ParsedRemoteAddress[] = [];
   const seen = new Set<string>();
@@ -224,23 +237,7 @@ export function collectRemoteAddresses(body: unknown): ParsedRemoteAddress[] {
     out.push({ slot, ...parsed });
   }
 
-  const rawRoots: unknown[] = Array.isArray(body) ? body : [body];
-  const roots: unknown[] = [];
-  for (const item of rawRoots) {
-    roots.push(item);
-    const rec = asRecord(item);
-    if (rec) {
-      const nested = rec.Customer ?? rec.customer ?? rec.Data ?? rec.data;
-      if (nested && typeof nested === 'object') {
-        roots.push(nested);
-      }
-    }
-  }
-  for (const root of roots) {
-    const record = asRecord(root);
-    if (!record) {
-      continue;
-    }
+  for (const record of addressResponseRecords(body)) {
     const parentFallback = {
       city: textField(record.City, record.city) ?? '',
       state: textField(record.State, record.state) ?? '',
@@ -356,7 +353,10 @@ export function mergeRemoteAddressesIntoBook(
 }
 
 /** GET /api/values/AddressDetails?Mobile={Mobile} */
-export async function fetchAddressDetails(mobile: string): Promise<AddressDetailsResult> {
+export async function fetchAddressDetails(
+  mobile: string,
+  options?: { customerId?: string; signal?: AbortSignal },
+): Promise<AddressDetailsResult> {
   const trimmed = mobile.trim();
   if (!isValidIndiaMobile(trimmed)) {
     return { ok: false, message: 'Enter a valid 10-digit mobile number.' };
@@ -365,7 +365,7 @@ export async function fetchAddressDetails(mobile: string): Promise<AddressDetail
     return { ok: true, addresses: [], message: 'Live address fetch skipped in Development OTP mode.' };
   }
 
-  const response = await getJson(ADDRESS_API.details, { Mobile: trimmed });
+  const response = await getJson(ADDRESS_API.details, { Mobile: trimmed }, { signal: options?.signal });
   if (response.status === 0) {
     return { ok: false, message: safeServerMessage(response.body) ?? 'Unable to connect. Please try again.' };
   }
@@ -383,6 +383,17 @@ export async function fetchAddressDetails(mobile: string): Promise<AddressDetail
       return { ok: true, addresses: [], message };
     }
     return { ok: false, message };
+  }
+
+  if (addressResponseRecords(response.body).some((record) => {
+    const returnedMobile = textField(record.Mobile, record.mobile);
+    const returnedId = textField(record.CustomerId, record.customerId);
+    return Boolean(
+      (returnedMobile && nationalMobile(returnedMobile) !== trimmed) ||
+      (options?.customerId && returnedId && returnedId !== options.customerId),
+    );
+  })) {
+    return { ok: false, message: 'Addresses could not be verified for your account.' };
   }
 
   return {

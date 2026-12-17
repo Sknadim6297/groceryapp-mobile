@@ -12,7 +12,7 @@ const shipPreviewUrls =
   process.env.EXPO_PUBLIC_UI_PREVIEW === 'ui-preview' || process.env.NODE_ENV !== 'production';
 
 const liveApiBase = (
-  process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || 'https://api.supertrading.online'
+  process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || 'https://api.jeepci.com'
 ).replace(/\/+$/, '');
 const apiProxy = createProxyMiddleware({
   target: liveApiBase,

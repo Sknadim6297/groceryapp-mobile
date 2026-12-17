@@ -278,8 +278,7 @@ export default function OtpScreen() {
           // Toast only — do not paint the red under-field error line on success.
           setVerifyMessage(null);
           setResendMessage(null);
-          showToast('success', result.message || 'Logged in successfully.');
-          const saved = await signIn(result.temporaryLogin);
+          const saved = await signIn(result.temporaryLogin, () => !isStale());
           if (isStale()) {
             return;
           }
@@ -287,8 +286,8 @@ export default function OtpScreen() {
             showToast('warning', 'This sign-in could not be saved on this device.');
             return;
           }
+          showToast('success', result.message || 'Logged in successfully.');
           setMobileVerification(null);
-          void clearMobileOtpVerification();
           setStanding('registered');
           setAccount({
             customerId: result.temporaryLogin.customerId,
@@ -317,18 +316,22 @@ export default function OtpScreen() {
           leaving.current = true;
           stopAndroidSmsOtpListen();
           setStanding('unregistered');
-          // Keep otpDispatched true so a verified OTP-first identity is not treated as "never sent".
-          setOtpDispatched(true);
-          const verification = {
+          // A registration prompt alone does not prove the OTP was verified.
+          setOtpDispatched(result.confirmed);
+          const verification = result.confirmed ? {
             mobile: nationalNumber,
             standing: 'unregistered' as const,
             source: 'verify-otp' as const,
             credential: result.session
               ? { ...result.session, mobile: nationalNumber }
               : null,
-          };
+          } : null;
           setMobileVerification(verification);
-          void saveMobileOtpVerification(verification);
+          if (verification) {
+            void saveMobileOtpVerification(verification).catch(() => {});
+          } else {
+            void clearMobileOtpVerification().catch(() => {});
+          }
           holdLoading = true;
           setTimeout(() => {
             if (!mountedRef.current || requestId !== requestIdRef.current) {

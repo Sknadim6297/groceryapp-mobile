@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 
 import { useAuthSession } from '@/context/AuthSessionContext';
 import { useDeliveryLocation } from '@/context/DeliveryLocationContext';
+import { useCustomerStorageOwner } from '@/hooks/useCustomerStorageOwner';
 import {
   buildUpdateAddressRequest,
   fetchAddressDetails,
@@ -12,7 +13,6 @@ import {
 import { isDevOtpEnabled } from '@/services/devOtp';
 import {
   activateDeviceSavedAddressStore,
-  addressOwnerKey,
   draftToSavedAddress,
   loadAddressBook,
   removeAddressFromList,
@@ -49,151 +49,107 @@ type SavedAddressesContextValue = {
 
 const SavedAddressesContext = createContext<SavedAddressesContextValue | null>(null);
 
+const EMPTY_ADDRESSES: SavedAddress[] = [];
+
 export function SavedAddressesProvider({ children }: { children: ReactNode }) {
-  const { hydrated: authHydrated, session, devSession } = useAuthSession();
+  const { session } = useAuthSession();
   const { confirmed, applyConfirmed, clearDelivery } = useDeliveryLocation();
-  const [hydrated, setHydrated] = useState(false);
-  const [ownerKey, setOwnerKey] = useState<string | null>(null);
-  const [addresses, setAddresses] = useState<SavedAddress[]>([]);
+  const { ready, owner: expectedOwner, scope } = useCustomerStorageOwner();
+  const [activeScope, setActiveScope] = useState(scope);
+  const [loadedScope, setLoadedScope] = useState<typeof scope | null>(null);
+  const [storedAddresses, setAddresses] = useState<SavedAddress[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const confirmedRef = useRef(confirmed);
-  const previousOwnerRef = useRef<string | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const mobile = session?.mobile;
+  const customerId = session?.customerId;
+  const hydrated = ready && (!expectedOwner || loadedScope === scope);
+  const ownerKey = loadedScope === scope ? expectedOwner : null;
+  const addresses = ownerKey ? storedAddresses : EMPTY_ADDRESSES;
   useEffect(() => {
     confirmedRef.current = confirmed;
   }, [confirmed]);
 
-  const resolveOwner = useCallback(() => {
-    if (session) {
-      return addressOwnerKey({ kind: 'temporary-ui', mobile: session.mobile });
-    }
-    if (devSession) {
-      return addressOwnerKey({ kind: 'development-test', mobile: devSession.mobile });
-    }
-    return null;
-  }, [devSession, session]);
-
-  useEffect(() => {
-    if (!authHydrated) {
-      return;
-    }
-    let cancelled = false;
-
-    void (async () => {
-      if (Platform.OS !== 'web') {
-        await activateDeviceSavedAddressStore();
-      }
-      const nextOwner = resolveOwner();
-      const previousOwner = previousOwnerRef.current;
-
-      if (!nextOwner) {
-        if (!cancelled) {
-          // Leaving a signed-in book: drop that customer's saved delivery pick so it
-          // cannot linger into a guest session. Keep in-session GPS/map/manual pins.
-          if (previousOwner && confirmedRef.current?.source === 'saved') {
-            clearDelivery();
-          }
-          previousOwnerRef.current = null;
-          setOwnerKey(null);
-          setAddresses([]);
-          setRemoteError(null);
-          setSyncNotice(null);
-          setHydrated(true);
-        }
-        return;
-      }
-
-      const book = await loadAddressBook(nextOwner);
-      if (cancelled) {
-        return;
-      }
-
-      let nextAddresses = book.addresses;
-      const mobile = session?.mobile?.trim();
-      if (mobile && !isDevOtpEnabled()) {
-        const remote = await fetchAddressDetails(mobile);
-        if (!cancelled) {
-          if (remote.ok) {
-            setRemoteError(null);
-            if (remote.addresses.length > 0) {
-              nextAddresses = mergeRemoteAddressesIntoBook(book.addresses, remote.addresses);
-              await saveAddressBook({ ownerKey: nextOwner, addresses: nextAddresses });
-            }
-          } else {
-            setRemoteError(remote.message);
-          }
-        }
-      } else if (!cancelled) {
-        setRemoteError(null);
-      }
-
-      if (cancelled) {
-        return;
-      }
-
-      const ownerChanged = Boolean(previousOwner && previousOwner !== nextOwner);
-      previousOwnerRef.current = nextOwner;
-      setOwnerKey(nextOwner);
-      setAddresses(nextAddresses);
-      setSyncNotice(null);
-      setHydrated(true);
-
-      const defaultAddress = nextAddresses.find((address) => address.isDefault) ?? nextAddresses[0];
-      if (ownerChanged) {
-        // Different signed-in customer: never keep the previous customer's confirmed address.
-        if (defaultAddress) {
-          applyConfirmed(savedAddressToDeliveryLocation(defaultAddress));
-        } else {
-          clearDelivery();
-        }
-        return;
-      }
-
-      // Never overwrite an in-session delivery pick (GPS/search/map) with the stored default.
-      if (defaultAddress && confirmedRef.current == null) {
-        applyConfirmed(savedAddressToDeliveryLocation(defaultAddress));
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [applyConfirmed, authHydrated, clearDelivery, resolveOwner, session?.mobile]);
-
-  const persist = useCallback(async (nextOwner: string, nextAddresses: SavedAddress[]) => {
-    setAddresses(nextAddresses);
-    await saveAddressBook({ ownerKey: nextOwner, addresses: nextAddresses });
-  }, []);
-
-  const refreshAddresses = useCallback(async () => {
-    const currentOwner = ownerKey ?? resolveOwner();
-    const mobile = session?.mobile?.trim();
-    if (!currentOwner || !mobile || isDevOtpEnabled()) {
-      return;
-    }
-    setRefreshing(true);
+  const loadBook = useCallback(async (initial: boolean) => {
+    if (!expectedOwner || !scope.isCurrent()) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const isCurrent = () => scope.isCurrent() && !controller.signal.aborted;
+    setRefreshing(!initial);
     setRemoteError(null);
+    if (initial) setSyncNotice(null);
     try {
-      const book = await loadAddressBook(currentOwner);
-      const remote = await fetchAddressDetails(mobile);
-      if (remote.ok) {
-        setRemoteError(null);
-        if (remote.addresses.length > 0) {
-          const merged = mergeRemoteAddressesIntoBook(book.addresses, remote.addresses);
-          await persist(currentOwner, merged);
+      if (Platform.OS !== 'web') await activateDeviceSavedAddressStore();
+      const book = await loadAddressBook(expectedOwner);
+      if (!isCurrent()) return;
+      let next = book.addresses;
+      if (mobile && !isDevOtpEnabled()) {
+        const remote = await fetchAddressDetails(mobile, { customerId, signal: controller.signal });
+        if (!isCurrent()) return;
+        if (remote.ok) {
+          if (remote.addresses.length > 0) {
+            next = mergeRemoteAddressesIntoBook(next, remote.addresses);
+            await saveAddressBook({ ownerKey: expectedOwner, addresses: next });
+          }
+        } else {
+          setRemoteError(remote.message);
         }
-      } else {
-        setRemoteError(remote.message);
+      }
+      if (!isCurrent()) return;
+      setAddresses(next);
+      const defaultAddress = next.find((address) => address.isDefault) ?? next[0];
+      if (initial && defaultAddress && confirmedRef.current == null) {
+        applyConfirmed(savedAddressToDeliveryLocation(defaultAddress), { defaultOnly: true });
+      }
+    } catch {
+      if (isCurrent()) {
+        if (initial) setAddresses(EMPTY_ADDRESSES);
+        setRemoteError('Could not load saved addresses. Please try again.');
       }
     } finally {
-      setRefreshing(false);
+      if (isCurrent()) {
+        setLoadedScope(scope);
+        setRefreshing(false);
+      }
     }
-  }, [ownerKey, persist, resolveOwner, session?.mobile]);
+  }, [applyConfirmed, customerId, expectedOwner, mobile, scope]);
+
+  if (activeScope !== scope) {
+    setActiveScope(scope);
+    setAddresses(EMPTY_ADDRESSES);
+    setRefreshing(false);
+    setRemoteError(null);
+    setSyncNotice(null);
+  }
+
+  useEffect(() => {
+    let active = true;
+    if (ready) void Promise.resolve().then(() => {
+      if (active) void loadBook(true);
+    });
+    return () => {
+      active = false;
+      request.current?.abort();
+    };
+  }, [ready, loadBook]);
+
+  const persist = useCallback(async (nextOwner: string, nextAddresses: SavedAddress[]) => {
+    if (!scope.isCurrent()) return false;
+    request.current?.abort();
+    setRefreshing(false);
+    setAddresses(nextAddresses);
+    await saveAddressBook({ ownerKey: nextOwner, addresses: nextAddresses });
+    return scope.isCurrent();
+  }, [scope]);
+
+  const refreshAddresses = useCallback(() => loadBook(false), [loadBook]);
 
   const syncAddressBookToServer = useCallback(
     async (nextAddresses: SavedAddress[]): Promise<{ synced: boolean; message: string | null }> => {
-      const mobile = session?.mobile?.trim();
+      if (!scope.isCurrent()) return { synced: false, message: null };
       if (!mobile || isDevOtpEnabled() || nextAddresses.length === 0) {
         setSyncNotice(null);
         return { synced: false, message: null };
@@ -205,6 +161,7 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
       }
       try {
         const result = await updateAddress(built.body);
+        if (!scope.isCurrent()) return { synced: false, message: null };
         if (result.ok) {
           setSyncNotice(null);
           return { synced: true, message: result.message };
@@ -214,17 +171,17 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
         return { synced: false, message: result.message };
       } catch {
         const msg = 'Saved on this device. Server address sync failed.';
-        setSyncNotice(msg);
+        if (scope.isCurrent()) setSyncNotice(msg);
         return { synced: false, message: msg };
       }
     },
-    [session?.mobile],
+    [mobile, scope],
   );
 
   const saveAddress = useCallback(
     async (draft: SavedAddressDraft, options?: { id?: string; makeDefault?: boolean }): Promise<SaveAddressResult> => {
-      const nextOwner = ownerKey ?? resolveOwner();
-      if (!nextOwner) {
+      const nextOwner = ownerKey;
+      if (!nextOwner || !scope.isCurrent()) {
         return { ok: false, reason: 'no-owner' };
       }
       if (!isAddressDraftReady(draft)) {
@@ -249,7 +206,7 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
         if (updated.isDefault) {
           next = withDefaultAddress(next, updated.id);
         }
-        await persist(nextOwner, next);
+        if (!(await persist(nextOwner, next))) return { ok: false, reason: 'no-owner' };
         if (
           shouldUpdateConfirmedAfterSave({
             saved: updated,
@@ -259,6 +216,7 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
           applyConfirmed(savedAddressToDeliveryLocation(updated));
         }
         const sync = await syncAddressBookToServer(next);
+        if (!scope.isCurrent()) return { ok: false, reason: 'no-owner' };
         return {
           ok: true,
           address: updated,
@@ -270,7 +228,7 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
       const makeDefault = options?.makeDefault === true || next.length === 0;
       const created = draftToSavedAddress(draft, { isDefault: makeDefault });
       next = makeDefault ? withDefaultAddress([...next, created], created.id) : [...next, created];
-      await persist(nextOwner, next);
+      if (!(await persist(nextOwner, next))) return { ok: false, reason: 'no-owner' };
       if (
         shouldUpdateConfirmedAfterSave({
           saved: created,
@@ -280,6 +238,7 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
         applyConfirmed(savedAddressToDeliveryLocation(created));
       }
       const sync = await syncAddressBookToServer(next);
+      if (!scope.isCurrent()) return { ok: false, reason: 'no-owner' };
       return {
         ok: true,
         address: created,
@@ -287,7 +246,7 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
         syncMessage: sync.message,
       };
     },
-    [addresses, applyConfirmed, ownerKey, persist, resolveOwner, syncAddressBookToServer],
+    [addresses, applyConfirmed, ownerKey, persist, scope, syncAddressBookToServer],
   );
 
   const deleteAddress = useCallback(
@@ -300,7 +259,7 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
         return false;
       }
       const next = removeAddressFromList(addresses, addressId);
-      await persist(ownerKey, next);
+      if (!(await persist(ownerKey, next))) return false;
       const decision = resolveConfirmedAfterDelete({
         confirmedId: confirmedRef.current?.id,
         deletedId: addressId,
@@ -319,9 +278,9 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
       } else {
         setSyncNotice(null);
       }
-      return true;
+      return scope.isCurrent();
     },
-    [addresses, applyConfirmed, clearDelivery, ownerKey, persist, syncAddressBookToServer],
+    [addresses, applyConfirmed, clearDelivery, ownerKey, persist, scope, syncAddressBookToServer],
   );
 
   const setDefaultAddress = useCallback(
@@ -333,19 +292,20 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
         return false;
       }
       const next = withDefaultAddress(addresses, addressId);
-      await persist(ownerKey, next);
+      if (!(await persist(ownerKey, next))) return false;
       const selected = next.find((address) => address.id === addressId);
       if (selected) {
         applyConfirmed(savedAddressToDeliveryLocation(selected));
       }
       await syncAddressBookToServer(next);
-      return true;
+      return scope.isCurrent();
     },
-    [addresses, applyConfirmed, ownerKey, persist, syncAddressBookToServer],
+    [addresses, applyConfirmed, ownerKey, persist, scope, syncAddressBookToServer],
   );
 
   const selectAddressForDelivery = useCallback(
     (addressId: string) => {
+      if (!scope.isCurrent()) return false;
       const selected = addresses.find((address) => address.id === addressId);
       if (!selected) {
         return false;
@@ -353,11 +313,12 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
       applyConfirmed(savedAddressToDeliveryLocation(selected));
       return true;
     },
-    [addresses, applyConfirmed],
+    [addresses, applyConfirmed, scope],
   );
 
   const clearActiveBook = useCallback(() => {
-    setOwnerKey(null);
+    request.current?.abort();
+    setLoadedScope(null);
     setAddresses([]);
     setRemoteError(null);
     setSyncNotice(null);
@@ -369,9 +330,9 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
       ownerKey,
       addresses,
       defaultAddress: addresses.find((address) => address.isDefault) ?? addresses[0] ?? null,
-      refreshing,
-      remoteError,
-      syncNotice,
+      refreshing: refreshing && loadedScope === scope,
+      remoteError: loadedScope === scope ? remoteError : null,
+      syncNotice: loadedScope === scope ? syncNotice : null,
       refreshAddresses,
       saveAddress,
       deleteAddress,
@@ -384,11 +345,13 @@ export function SavedAddressesProvider({ children }: { children: ReactNode }) {
       clearActiveBook,
       deleteAddress,
       hydrated,
+      loadedScope,
       ownerKey,
       refreshAddresses,
       refreshing,
       remoteError,
       saveAddress,
+      scope,
       selectAddressForDelivery,
       setDefaultAddress,
       syncNotice,

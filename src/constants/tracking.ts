@@ -3,7 +3,7 @@
  *
  * The documented contract (docs/api-requirements) proposes
  * `GET /api/values/orders/{orderId}/tracking` with a `riderLocation`, but that route
- * currently returns 404 on https://api.supertrading.online and is not on the live Help page.
+ * returned 404 on the previous deployment; availability on the current API host is unverified.
  *
  * Keep this `false` until the backend ships it AND a service that reads it exists.
  * While `false`, the tracking map shows only the customer's saved delivery pin —

@@ -238,6 +238,12 @@ export function readRegisteredCustomer(body: unknown): RegisteredCustomer | null
   };
 }
 
+/** Check the response mobile even when the response does not include a full customer record. */
+export function readCustomerResponseMobile(body: unknown): string | null {
+  const record = firstRecord(normalizeBody(body));
+  return textField(record?.Mobile ?? record?.mobile);
+}
+
 function statusFallback(status: number, fallback: string): string {
   if (status >= 400 && status < 600) {
     return `The server could not complete the request (HTTP ${status}).`;
