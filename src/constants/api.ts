@@ -63,6 +63,7 @@ export const ADDRESS_API = {
  */
 export const PAYMENT_API = {
   create: '/api/values/PaymentGatway',
+  placeCOD: '/api/values/PlaceCODOrder',
   verify: '/api/values/VerifyPayment',
 } as const;
 

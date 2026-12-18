@@ -25,10 +25,16 @@ export function CatalogStatusPanel({
   retryLabel = 'Retry',
   retrying = false,
 }: CatalogStatusPanelProps) {
+  const trimmedMessage = message?.trim() || '';
   const resolvedTitle =
-    title ?? (kind === 'empty' ? 'No products yet' : 'Something went wrong');
+    title ??
+    (kind === 'empty'
+      ? 'No products yet'
+      : trimmedMessage
+        ? 'Catalogue unavailable'
+        : 'Unable to load catalogue');
   const resolvedMessage =
-    (message && message.trim()) ||
+    trimmedMessage ||
     (kind === 'empty'
       ? 'Nothing is available for this store right now.'
       : DEFAULT_ERROR);

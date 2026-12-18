@@ -26,7 +26,7 @@ import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { SoftIcon } from '@/components/ui/SoftIcon';
 import { LIVE_CASHFREE_CHECKOUT_BLOCKED, LIVE_PAYMENT_BLOCKED_MESSAGE } from '@/constants/cashfree';
-import { DEVELOPMENT_COD_ENABLED, UI_PREVIEW_MODE } from '@/constants/preview';
+import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
 import { useCustomerProfile } from '@/context/CustomerProfileContext';
@@ -414,10 +414,7 @@ function AccountCheckout() {
                   </View>
                 </View>
                 <View style={styles.methodList}>
-                  {(DEVELOPMENT_COD_ENABLED
-                    ? CHECKOUT_PAYMENT_METHODS
-                    : CHECKOUT_PAYMENT_METHODS.filter((option) => option.usesCashfree)
-                  ).map((option) => (
+                  {CHECKOUT_PAYMENT_METHODS.map((option) => (
                     <PaymentMethodSelectCard
                       key={option.id}
                       method={option}

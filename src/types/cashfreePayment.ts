@@ -1,8 +1,8 @@
 import type { DeliveryHandoff } from '@/types/order';
 
 /**
- * Types for live Cashfree payment APIs published on api.supertrading.online/Help.
- * Request field names match CashfreePaymentRequest, DeliveryAddressModel, and CartItemModel exactly.
+ * Checkout request/response types shared by the existing COD and Cashfree API endpoints.
+ * Field names match CashfreePaymentRequest, DeliveryAddressModel, and CartItemModel.
  */
 
 export type CashfreeDeliveryAddressModel = {
@@ -30,6 +30,7 @@ export type CashfreeCartItemModel = {
 };
 
 export type CashfreePaymentCreateRequest = {
+  ClientOrderId?: string;
   CustomerId: string;
   CustomerName: string;
   CustomerPhone: string;
@@ -53,6 +54,15 @@ export type CashfreePaymentCreateSuccess = {
   paymentSessionId: string;
   orderAmount: number;
   currency: string;
+  existingOrder?: boolean;
+};
+
+export type CashfreePaymentCreatePending = {
+  status: 'Pending';
+  message: string;
+  orderId: string;
+  orderAmount: number;
+  currency: string;
 };
 
 export type CashfreePaymentCreateFailure = {
@@ -60,7 +70,26 @@ export type CashfreePaymentCreateFailure = {
   message: string;
 };
 
-export type CashfreePaymentCreateResult = CashfreePaymentCreateSuccess | CashfreePaymentCreateFailure;
+export type CashfreePaymentCreateResult =
+  | CashfreePaymentCreateSuccess
+  | CashfreePaymentCreatePending
+  | CashfreePaymentCreateFailure;
+
+export type CashOnDeliveryCreateResult =
+  | {
+      status: 'Success';
+      message: string;
+      orderId: string;
+      orderStatus: string;
+      paymentStatus: string;
+      orderAmount: number;
+      currency: string;
+    }
+  | {
+      status: 'Failed' | 'Unknown';
+      message: string;
+      orderId?: string;
+    };
 
 /**
  * Cashfree order-level payment status as returned by VerifyPayment.
@@ -101,7 +130,8 @@ export type CashfreePaymentVerifyResult = {
 
 export type PendingPaymentSnapshot = {
   orderId: string;
-  paymentSessionId: string;
+  paymentSessionId?: string;
+  paymentMode?: 'ONLINE' | 'COD';
   amount: number;
   currency: string;
   createdAt: number;

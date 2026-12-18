@@ -1,7 +1,6 @@
 import { Redirect, router, useIsFocused, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   AppState,
   type AppStateStatus,
   KeyboardAvoidingView,
@@ -29,12 +28,13 @@ import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { SoftIcon } from '@/components/ui/SoftIcon';
+import { useToast } from '@/components/ui/AppToast';
 import {
   CASHFREE_IS_SANDBOX,
   LIVE_CASHFREE_CHECKOUT_BLOCKED,
   LIVE_PAYMENT_BLOCKED_MESSAGE,
 } from '@/constants/cashfree';
-import { DEVELOPMENT_COD_ENABLED, UI_PREVIEW_MODE } from '@/constants/preview';
+import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
 import { useCatalog } from '@/context/CatalogContext';
@@ -56,13 +56,13 @@ import { canUseDevelopmentHome } from '@/services/devOtp';
 import {
   buildCashfreePaymentRequest,
   createCashfreePaymentOrder,
-  hasSubmittedDevelopmentCod,
-  submitDevelopmentCod,
+  placeCashOnDeliveryOrder,
   verifyCashfreePayment,
 } from '@/services/paymentsApi';
 import {
   activateDevicePendingPaymentStore,
   clearPendingPayment,
+  loadPendingPayment,
   savePendingPayment,
 } from '@/services/pendingPaymentStore';
 import { formatRupee } from '@/utils/cartBill';
@@ -89,9 +89,16 @@ function buildSubmitToken(): string {
   return `pay_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function buildClientOrderId(): string {
+  const timestamp = Date.now().toString(16).toUpperCase().slice(-10).padStart(10, '0');
+  const randomPart = Array.from({ length: 8 }, () => Math.floor(Math.random() * 16).toString(16)).join('').toUpperCase();
+  return `A${timestamp}${randomPart}`;
+}
+
 export function PaymentScreen() {
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
+  const { showToast } = useToast();
   const { width } = useWindowDimensions();
   const contentWidth = Math.min(width, homeLayout.maxWidth);
 
@@ -120,7 +127,8 @@ export function PaymentScreen() {
   );
 
   const initialMethod = useMemo(() => {
-    return DEVELOPMENT_COD_ENABLED ? resolveCheckoutPaymentMethodId(params.method, 'online') : 'online';
+    // Prefer COD when the route omits a method — online depends on Cashfree being enabled server-side.
+    return resolveCheckoutPaymentMethodId(params.method, 'cod');
   }, [params.method]);
   const [methodId, setMethodId] = useState<CheckoutPaymentMethodId>(initialMethod);
   const [seenInitialMethod, setSeenInitialMethod] = useState(initialMethod);
@@ -130,10 +138,11 @@ export function PaymentScreen() {
   }
   const [billExpanded, setBillExpanded] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [codAttempted, setCodAttempted] = useState(hasSubmittedDevelopmentCod);
   const [processingOnline, setProcessingOnline] = useState(false);
   const [actionError, setActionError] = useState<ActionError | null>(null);
   const submitLock = useRef(false);
+  const clientOrderId = useRef(buildClientOrderId());
+  const nativeHandoffTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeOrderId = useRef<string | null>(null);
   const activePurchaseItems = useRef<{
     orderId: string;
@@ -169,13 +178,7 @@ export function PaymentScreen() {
   const provisional = buildCheckoutBillForMode(lines, { previewMode: UI_PREVIEW_MODE, discount: 0 });
   const couponOff = coupon ? computeDemoCouponDiscount(coupon, provisional.itemTotal) : 0;
   const bill = buildCheckoutBillForMode(lines, { previewMode: UI_PREVIEW_MODE, discount: couponOff });
-  const availableMethods = useMemo(
-    () =>
-      DEVELOPMENT_COD_ENABLED
-        ? CHECKOUT_PAYMENT_METHODS
-        : CHECKOUT_PAYMENT_METHODS.filter((option) => option.usesCashfree),
-    [],
-  );
+  const availableMethods = CHECKOUT_PAYMENT_METHODS;
   const method = getCheckoutPaymentMethod(methodId);
 
   const complete = isCompleteDeliveryLocation(confirmed);
@@ -195,6 +198,40 @@ export function PaymentScreen() {
     beginLocationEdit('change', { returnTo: '/payment' });
     router.push(locationRoutes.search);
   }, [beginLocationEdit]);
+
+  const resumePendingCheckout = useCallback(async () => {
+    try {
+      await activateDevicePendingPaymentStore();
+      const pending = await loadPendingPayment();
+      if (!pending) return false;
+      if (pending.customerPhone.replace(/\D/g, '').slice(-10) !== customerPhone.replace(/\D/g, '').slice(-10)) {
+        setActionError({
+          title: 'Another order needs confirmation',
+          body: 'A checkout on this device is still unresolved. Sign in with the account that started it and check My Orders before placing another order.',
+        });
+        showToast('warning', 'Resolve the previous checkout before starting another.');
+        return true;
+      }
+      router.replace({
+        pathname: '/payment-pending',
+        params: {
+          orderId: pending.orderId,
+          amount: String(pending.amount),
+          currency: pending.currency,
+          paymentMode: pending.paymentMode ?? 'ONLINE',
+          auto: '1',
+        },
+      });
+      return true;
+    } catch {
+      setActionError({
+        title: 'Could not verify previous checkout',
+        body: 'Check My Orders before starting another order.',
+      });
+      showToast('warning', 'Check your orders before starting another checkout.');
+      return true;
+    }
+  }, [customerPhone, showToast]);
 
   const selectMethod = useCallback((id: CheckoutPaymentMethodId) => {
     setMethodId(id);
@@ -262,6 +299,10 @@ export function PaymentScreen() {
         return;
       }
       routedRef.current = true;
+      if (nativeHandoffTimer.current) {
+        clearTimeout(nativeHandoffTimer.current);
+        nativeHandoffTimer.current = null;
+      }
       unbindCashfreeCheckoutCallbacks();
       try {
         const verified = await verifyCashfreePayment(orderId);
@@ -315,7 +356,11 @@ export function PaymentScreen() {
     if (Platform.OS !== 'web') {
       void activateDevicePendingPaymentStore();
     }
-    return () => unbindCashfreeCheckoutCallbacks();
+    return () => {
+      if (nativeHandoffTimer.current) clearTimeout(nativeHandoffTimer.current);
+      nativeHandoffTimer.current = null;
+      unbindCashfreeCheckoutCallbacks();
+    };
   }, []);
 
   useEffect(() => {
@@ -328,69 +373,133 @@ export function PaymentScreen() {
     return () => sub.remove();
   }, [processingOnline, verifyAndRoute]);
 
-  const confirmDevelopmentCod = useCallback(() => {
-    if (!DEVELOPMENT_COD_ENABLED || submitLock.current || hasSubmittedDevelopmentCod()) return;
+  const placeCodOrder = useCallback(async () => {
+    if (submitLock.current || submitting || processingOnline) return;
     if (!session || !confirmed || !complete || lines.length === 0) {
       setActionError({
-        title: 'Cannot send test order',
-        body: 'Sign in and select a complete delivery address and in-stock items first.',
+        title: 'Checkout details required',
+        body: 'Sign in and select a complete delivery address and in-stock items before placing your order.',
       });
       return;
     }
-
-    const request = buildCashfreePaymentRequest({
-      customerId,
-      customerName,
-      customerPhone,
-      customerEmail,
-      paymentMode: 'COD',
-      currency: 'INR',
-      bill,
-      location: confirmed,
-      lines,
-      isCartCheckout: !isBuyNow,
-      extraInstructions: extraDeliveryInstructions,
-    });
-
+    if (missing.length > 0 || outOfStockCount > 0) {
+      setActionError({
+        title: 'Review unavailable products',
+        body: 'Remove products that are missing or out of stock before placing your order.',
+      });
+      return;
+    }
+    if (!customerPhone || customerPhone.replace(/\D/g, '').length < 10) {
+      setActionError({
+        title: 'Mobile required',
+        body: 'Sign in with a valid Indian mobile number before placing your order.',
+      });
+      return;
+    }
+    if (bill.grandTotal <= 0) {
+      setActionError({ title: 'Invalid amount', body: 'Order total must be greater than zero.' });
+      return;
+    }
     submitLock.current = true;
-    Alert.alert(
-      'Send COD test order?',
-      'This sends one request to the configured backend and may create a real order in the Admin Panel. The app will not confirm it or clear your cart.',
-      [
-        { text: 'Cancel', style: 'cancel', onPress: () => { submitLock.current = false; } },
-        {
-          text: 'Send test order',
-          onPress: () => {
-            setSubmitting(true);
-            setActionError(null);
-            void (async () => {
-              try {
-                const status = await submitDevelopmentCod(request);
-                setActionError({
-                  title: status ? 'Response captured' : 'No server response',
-                  body: 'Check the development terminal and Admin Panel. Do not retry before checking whether an order was created.',
-                });
-              } catch (error) {
-                setActionError({
-                  title: 'Could not run COD test',
-                  body: hasSubmittedDevelopmentCod()
-                    ? 'Check Admin before trying again. The server may have received the request.'
-                    : error instanceof Error ? error.message : 'Check your cart and delivery details.',
-                });
-              } finally {
-                setCodAttempted(hasSubmittedDevelopmentCod());
-                setSubmitting(false);
-                submitLock.current = false;
-              }
-            })();
+    if (await resumePendingCheckout()) {
+      submitLock.current = false;
+      return;
+    }
+    setSubmitting(true);
+    setActionError(null);
+    try {
+      const itemSummary = lines.map((line) => ({
+        id: line.product.id,
+        name: line.product.name,
+        quantity: line.quantity,
+        unit: line.product.unit,
+      }));
+      const snapshotSaved = await savePendingPayment({
+        orderId: clientOrderId.current,
+        paymentMode: 'COD',
+        amount: bill.grandTotal,
+        currency: 'INR',
+        createdAt: Date.now(),
+        customerPhone,
+        addressTitle: addressLabel,
+        addressLine: addressLine ?? '',
+        ...(deliveryCoordinates ? { deliveryCoordinates } : {}),
+        ...(deliveryHandoff ? { deliveryHandoff } : {}),
+        isBuyNow,
+        itemSummary,
+        submitToken: buildSubmitToken(),
+      });
+      if (!snapshotSaved) {
+        throw new Error('Unable to safely save this checkout attempt. Try again.');
+      }
+
+      const request = buildCashfreePaymentRequest({
+        customerId,
+        customerName,
+        customerPhone,
+        customerEmail,
+        paymentMode: 'COD',
+        currency: 'INR',
+        bill,
+        location: confirmed,
+        lines,
+        isCartCheckout: !isBuyNow,
+        extraInstructions: extraDeliveryInstructions,
+        clientOrderId: clientOrderId.current,
+      });
+      const result = await placeCashOnDeliveryOrder(request);
+
+      if (result.status === 'Success') {
+        if (isBuyNow) {
+          clearBuyNow();
+        } else {
+          await completeServerOrder(result.orderId);
+          clearPurchasedItems(lines.map((line) => ({ id: line.product.id, quantity: line.quantity })));
+        }
+        await clearPendingPayment(result.orderId);
+        showToast('success', 'Cash on Delivery order placed.');
+        router.replace({ pathname: '/order/[id]', params: { id: result.orderId } });
+        return;
+      }
+
+      if (result.status === 'Unknown') {
+        showToast('warning', 'Order status is unclear. Check My Orders before retrying.');
+        router.replace({
+          pathname: '/payment-pending',
+          params: {
+            orderId: result.orderId ?? clientOrderId.current,
+            amount: String(bill.grandTotal),
+            currency: 'INR',
+            paymentMode: 'COD',
+            auto: '1',
           },
-        },
-      ],
-      { cancelable: false },
-    );
+        });
+        return;
+      }
+
+      if (result.status === 'Failed') {
+        await clearPendingPayment(clientOrderId.current);
+      }
+
+      setActionError({ title: 'Could not place order', body: result.message });
+      showToast('error', result.message);
+    } catch {
+      setActionError({
+        title: 'Order status is unclear',
+        body: 'Check My Orders before retrying. Your cart has been kept.',
+        actionLabel: 'View My Orders',
+        onAction: () => router.replace('/orders'),
+      });
+      showToast('warning', 'Check My Orders before retrying this order.');
+    } finally {
+      setSubmitting(false);
+      submitLock.current = false;
+    }
   }, [
-    bill, complete, confirmed, customerEmail, customerId, customerName, customerPhone,
-    extraDeliveryInstructions, lines, session,
+    addressLabel, addressLine, bill, clearBuyNow, clearPurchasedItems, complete, completeServerOrder, confirmed,
+    customerEmail, customerId, customerName, customerPhone, extraDeliveryInstructions,
+    deliveryCoordinates, deliveryHandoff, isBuyNow, lines, missing.length, outOfStockCount,
+    processingOnline, resumePendingCheckout, session, showToast, submitting,
   ]);
 
   const startOnlinePayment = useCallback(async () => {
@@ -446,6 +555,10 @@ export function PaymentScreen() {
       return;
     }
     submitLock.current = true;
+    if (await resumePendingCheckout()) {
+      submitLock.current = false;
+      return;
+    }
     routedRef.current = false;
     setSubmitting(true);
     setProcessingOnline(true);
@@ -532,6 +645,30 @@ export function PaymentScreen() {
         previewMode: UI_PREVIEW_MODE,
         discount: revalidatedCouponOff,
       });
+      const itemSummary = revalidatedLines.map((line) => ({
+        id: line.product.id,
+        name: line.product.name,
+        quantity: line.quantity,
+        unit: line.product.unit,
+      }));
+      const snapshotSaved = await savePendingPayment({
+        orderId: clientOrderId.current,
+        paymentMode: 'ONLINE',
+        amount: revalidatedBill.grandTotal,
+        currency: 'INR',
+        createdAt: Date.now(),
+        customerPhone,
+        addressTitle: addressLabel,
+        addressLine: addressLine ?? '',
+        ...(deliveryCoordinates ? { deliveryCoordinates } : {}),
+        ...(deliveryHandoff ? { deliveryHandoff } : {}),
+        isBuyNow,
+        itemSummary,
+        submitToken: buildSubmitToken(),
+      });
+      if (!snapshotSaved) {
+        throw new Error('Unable to safely save this checkout attempt. Try again.');
+      }
       const created = await createCashfreePaymentOrder(
         buildCashfreePaymentRequest({
           customerId,
@@ -545,10 +682,57 @@ export function PaymentScreen() {
           lines: revalidatedLines,
           isCartCheckout: !isBuyNow,
           extraInstructions: extraDeliveryInstructions,
+          clientOrderId: clientOrderId.current,
         }),
       );
 
+      if (created.status === 'Pending') {
+        activeOrderId.current = created.orderId;
+        activePurchaseItems.current = {
+          orderId: created.orderId,
+          isBuyNow,
+          items: revalidatedLines.map((line) => ({
+            id: line.product.id,
+            name: line.product.name,
+            quantity: line.quantity,
+            unit: line.product.unit,
+          })),
+        };
+        await savePendingPayment({
+          orderId: created.orderId,
+          paymentMode: 'ONLINE',
+          amount: created.orderAmount,
+          currency: created.currency,
+          createdAt: Date.now(),
+          customerPhone,
+          addressTitle: addressLabel,
+          addressLine: addressLine ?? '',
+          ...(deliveryCoordinates ? { deliveryCoordinates } : {}),
+          ...(deliveryHandoff ? { deliveryHandoff } : {}),
+          isBuyNow,
+          itemSummary,
+          submitToken: buildSubmitToken(),
+        });
+        submitLock.current = false;
+        setSubmitting(false);
+        setProcessingOnline(false);
+        showToast('warning', 'Payment order status is unclear. Checking with the server before any retry.');
+        router.replace({
+          pathname: '/payment-pending',
+          params: {
+            orderId: created.orderId,
+            amount: String(created.orderAmount),
+            currency: created.currency,
+            auto: '1',
+          },
+        });
+        return;
+      }
+
       if (created.status !== 'Success') {
+        if (created.status === 'Failed') {
+          await clearPendingPayment(clientOrderId.current);
+        }
         submitLock.current = false;
         setSubmitting(false);
         setProcessingOnline(false);
@@ -575,6 +759,7 @@ export function PaymentScreen() {
       await savePendingPayment({
         orderId: created.orderId,
         paymentSessionId: created.paymentSessionId,
+        paymentMode: 'ONLINE',
         amount: created.orderAmount,
         currency: created.currency,
         createdAt: Date.now(),
@@ -584,12 +769,7 @@ export function PaymentScreen() {
         ...(deliveryCoordinates ? { deliveryCoordinates } : {}),
         ...(deliveryHandoff ? { deliveryHandoff } : {}),
         isBuyNow,
-        itemSummary: revalidatedLines.map((line) => ({
-          id: line.product.id,
-          name: line.product.name,
-          quantity: line.quantity,
-          unit: line.product.unit,
-        })),
+        itemSummary,
         submitToken: buildSubmitToken(),
       });
 
@@ -611,6 +791,24 @@ export function PaymentScreen() {
         if (started.ok) {
           // Stay locked in "processing" so tapping again cannot start a duplicate Cashfree order.
           setSubmitting(false);
+          nativeHandoffTimer.current = setTimeout(() => {
+            nativeHandoffTimer.current = null;
+            const pendingOrderId = activeOrderId.current;
+            if (!pendingOrderId || routedRef.current) return;
+            unbindCashfreeCheckoutCallbacks();
+            submitLock.current = false;
+            setProcessingOnline(false);
+            showToast('warning', 'Checkout took too long to respond. Checking payment status before retrying.');
+            router.replace({
+              pathname: '/payment-pending',
+              params: {
+                orderId: pendingOrderId,
+                amount: String(created.orderAmount),
+                currency: created.currency,
+                auto: '1',
+              },
+            });
+          }, 90000);
           return;
         }
       }
@@ -658,6 +856,8 @@ export function PaymentScreen() {
     outOfStockCount,
     processingOnline,
     refreshCatalog,
+    resumePendingCheckout,
+    showToast,
     submitting,
     verifyAndRoute,
   ]);
@@ -667,15 +867,15 @@ export function PaymentScreen() {
       void startOnlinePayment();
       return;
     }
-    if (method.id === 'cod' && DEVELOPMENT_COD_ENABLED) {
-      confirmDevelopmentCod();
+    if (method.id === 'cod') {
+      void placeCodOrder();
       return;
     }
     setActionError({
       title: 'Payment method unavailable',
-      body: 'Choose Cash on Delivery or Online Payment.',
+      body: 'Choose an available payment method.',
     });
-  }, [confirmDevelopmentCod, method.id, method.usesCashfree, startOnlinePayment]);
+  }, [method.id, method.usesCashfree, placeCodOrder, startOnlinePayment]);
 
   if (authHydrated && focused && !session && !canUseDevelopmentHome(devSession)) {
     return <Redirect href="/login" />;
@@ -689,11 +889,10 @@ export function PaymentScreen() {
         : processingOnline
           ? 'Processing payment…'
           : 'Pay Securely'
-      : codAttempted ? 'COD test already sent' : 'Review COD Test Order';
+        : 'Place COD Order';
   const footerEnabled =
     !submitting && !processingOnline && lines.length > 0 &&
-    !(complete && method.usesCashfree && LIVE_CASHFREE_CHECKOUT_BLOCKED) &&
-    !(method.id === 'cod' && codAttempted);
+    !(complete && method.usesCashfree && LIVE_CASHFREE_CHECKOUT_BLOCKED);
 
   const showEmptyCart = lines.length === 0;
 
@@ -792,9 +991,7 @@ export function PaymentScreen() {
                   <View style={styles.sectionCopy}>
                     <Text style={styles.sectionTitle}>Choose how to pay</Text>
                     <Text style={styles.sectionSub}>
-                      {DEVELOPMENT_COD_ENABLED
-                        ? 'Test Cash on Delivery or pay online with UPI, cards, and net banking'
-                        : 'UPI, cards, and net banking via Cashfree'}
+                      Pay on delivery or use UPI, cards, and net banking via Cashfree
                     </Text>
                   </View>
                 </View>
@@ -821,7 +1018,7 @@ export function PaymentScreen() {
                     </Text>
                     <Text style={styles.detailBody}>
                       {method.id === 'cod'
-                        ? 'Development test only. Review and confirm before sending one COD request.'
+                        ? 'Your order is confirmed after the store accepts it. Pay the delivery partner when it arrives.'
                         : 'We open Cashfree checkout, then confirm only after Mayapur Bazaar servers verify payment.'}
                     </Text>
                   </View>

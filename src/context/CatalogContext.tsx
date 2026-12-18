@@ -238,10 +238,33 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
       return { status: "loading" };
     });
 
-    // Fast path: products list (Image1 only). Categories load in background.
+    // Incremental pages: paint page 1 ASAP, merge later pages without one giant download.
     const result = await fetchProducts(PRODUCTS_COMPANY, {
       signal: controller.signal,
       force: true,
+      onPage: (products, meta) => {
+        if (id !== requestId.current || controller.signal.aborted) {
+          return;
+        }
+        setState((prev) => {
+          const prior = productsFromState(prev);
+          // First page (or empty store): leave loading once we have a definitive page-1 result.
+          if (meta.page === 1) {
+            return { status: "ready", products };
+          }
+          // Later pages: replace with accumulated list from the fetcher (already deduped).
+          if (prev.status === "ready" || prev.status === "refreshing") {
+            if (prior.length === products.length && prior[0]?.id === products[0]?.id) {
+              return prev;
+            }
+            return { ...prev, status: "ready", products };
+          }
+          return { status: "ready", products };
+        });
+        if (meta.page === 1) {
+          setHydrated(true);
+        }
+      },
     });
 
     if (id !== requestId.current || controller.signal.aborted) {

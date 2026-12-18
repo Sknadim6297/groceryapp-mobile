@@ -1,6 +1,6 @@
 /**
- * Local pending Cashfree payment snapshot for resume / retry.
- * Stores OrderId + redacted session metadata — never Cashfree secrets.
+ * Local pending checkout snapshot for status recovery.
+ * Stores the order ID and optional session metadata — never provider secrets.
  */
 
 import type { PendingPaymentSnapshot } from '@/types/cashfreePayment';
@@ -73,6 +73,7 @@ export function parsePendingPaymentSnapshot(raw: string | null): PendingPaymentS
     const orderId = typeof record.orderId === 'string' ? record.orderId.trim() : '';
     const paymentSessionId =
       typeof record.paymentSessionId === 'string' ? record.paymentSessionId.trim() : '';
+    const paymentMode = record.paymentMode === 'COD' ? 'COD' : 'ONLINE';
     const amount = typeof record.amount === 'number' ? record.amount : Number(record.amount);
     const currency = typeof record.currency === 'string' ? record.currency.trim() : 'INR';
     const createdAt = typeof record.createdAt === 'number' ? record.createdAt : 0;
@@ -80,7 +81,7 @@ export function parsePendingPaymentSnapshot(raw: string | null): PendingPaymentS
     const addressTitle = typeof record.addressTitle === 'string' ? record.addressTitle : 'Delivery address';
     const addressLine = typeof record.addressLine === 'string' ? record.addressLine : '';
     const submitToken = typeof record.submitToken === 'string' ? record.submitToken : '';
-    if (!orderId || !paymentSessionId || !Number.isFinite(amount) || amount <= 0) {
+    if (!orderId || !Number.isFinite(amount) || amount <= 0) {
       return null;
     }
     const itemSummary: PendingPaymentSnapshot['itemSummary'] = [];
@@ -115,7 +116,8 @@ export function parsePendingPaymentSnapshot(raw: string | null): PendingPaymentS
 
     return {
       orderId,
-      paymentSessionId,
+      ...(paymentSessionId ? { paymentSessionId } : {}),
+      paymentMode,
       amount,
       currency: currency || 'INR',
       createdAt,
@@ -138,7 +140,7 @@ export async function loadPendingPayment(): Promise<PendingPaymentSnapshot | nul
 }
 
 export async function savePendingPayment(snapshot: PendingPaymentSnapshot): Promise<boolean> {
-  if (!snapshot.orderId.trim() || !snapshot.paymentSessionId.trim()) {
+  if (!snapshot.orderId.trim()) {
     return false;
   }
   try {

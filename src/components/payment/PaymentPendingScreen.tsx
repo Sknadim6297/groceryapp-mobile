@@ -14,17 +14,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppIcon } from '@/components/ui/AppIcon';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
-import { LIVE_CASHFREE_CHECKOUT_BLOCKED, LIVE_PAYMENT_BLOCKED_MESSAGE } from '@/constants/cashfree';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
 import { useMockCart } from '@/context/MockCartContext';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
 import { canUseDevelopmentHome } from '@/services/devOtp';
-import {
-  isCashfreeNativeCheckoutAvailable,
-  startCashfreeNativeCheckout,
-  unbindCashfreeCheckoutCallbacks,
-} from '@/services/cashfreeCheckout';
+import { fetchOrderDetails } from '@/services/ordersApi';
 import { clearPendingPayment, loadPendingPayment } from '@/services/pendingPaymentStore';
 import { verifyCashfreePayment } from '@/services/paymentsApi';
 import { formatRupee } from '@/utils/cartBill';
@@ -47,6 +42,8 @@ export function PaymentPendingScreen() {
   const { width } = useWindowDimensions();
   const contentWidth = Math.min(width, homeLayout.maxWidth);
   const { hydrated, session, devSession } = useAuthSession();
+  const sessionCustomerId = session?.customerId ?? '';
+  const sessionMobile = session?.mobile ?? '';
   const { isBuyNow, clearBuyNow, clearPurchasedItems, completeServerOrder } = useMockCart();
   const { recordVerifiedPaidOrder, findOrder } = usePreviewSession();
   const params = useLocalSearchParams<{
@@ -54,15 +51,16 @@ export function PaymentPendingScreen() {
     amount?: string | string[];
     currency?: string | string[];
     auto?: string | string[];
+    paymentMode?: string | string[];
   }>();
 
   const orderId = firstParam(params.orderId)?.trim() ?? '';
   const amountParam = Number(firstParam(params.amount));
   const currency = firstParam(params.currency)?.trim() || 'INR';
+  const isCodAttempt = firstParam(params.paymentMode)?.trim().toUpperCase() === 'COD';
   const autoStart = firstParam(params.auto) !== '0';
 
   const [checking, setChecking] = useState(autoStart);
-  const [retrying, setRetrying] = useState(false);
   const [pollExhausted, setPollExhausted] = useState(false);
   const [message, setMessage] = useState('Confirming your payment with Mayapur Bazaar…');
   const [amount, setAmount] = useState(Number.isFinite(amountParam) ? amountParam : 0);
@@ -70,6 +68,58 @@ export function PaymentPendingScreen() {
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
   const verifying = useRef(false);
+
+  const checkCodOrder = useCallback(async () => {
+    if (!orderId || verifying.current) return;
+    verifying.current = true;
+    setChecking(true);
+    setPollExhausted(false);
+    setMessage('Checking whether the store received your COD order…');
+    try {
+      const result = await fetchOrderDetails(orderId, {
+        owner: { customerId: sessionCustomerId, mobile: sessionMobile },
+      });
+      if (!mounted.current) return;
+      if (result.kind === 'ready') {
+        const pending = await loadPendingPayment();
+        const expectedAmount = pending?.orderId === orderId ? pending.amount : amount;
+        if (
+          result.order.id !== orderId ||
+          !result.order.paymentLabel?.toUpperCase().includes('COD') ||
+          !isVerifiedPaymentAmountAcceptable(expectedAmount, result.order.totalAmount)
+        ) {
+          setPollExhausted(true);
+          setMessage('The server response did not confirm this COD order and total. Check My Orders before taking further action.');
+          return;
+        }
+        if (pending?.orderId === orderId) {
+          if (pending.isBuyNow) {
+            clearBuyNow();
+          } else {
+            await completeServerOrder(orderId);
+            clearPurchasedItems(
+              pending.itemSummary.map(({ id, quantity }) => ({ id, quantity })),
+            );
+          }
+          await clearPendingPayment(orderId);
+        }
+        router.replace({ pathname: '/order/[id]', params: { id: orderId } });
+        return;
+      }
+      setPollExhausted(true);
+      setMessage(result.kind === 'not-found'
+        ? 'No confirmed order is visible yet. Your cart is safe; check again before retrying.'
+        : 'Order status could not be retrieved. Your cart is safe; check My Orders before retrying.');
+    } catch {
+      if (mounted.current) {
+        setPollExhausted(true);
+        setMessage('Order status could not be retrieved. Your cart is safe; check My Orders before retrying.');
+      }
+    } finally {
+      verifying.current = false;
+      if (mounted.current) setChecking(false);
+    }
+  }, [amount, clearBuyNow, clearPurchasedItems, completeServerOrder, orderId, sessionCustomerId, sessionMobile]);
 
   useEffect(() => {
     mounted.current = true;
@@ -139,6 +189,7 @@ export function PaymentPendingScreen() {
         return;
       }
       if (outcome === 'failed' || outcome === 'expired' || outcome === 'cancelled') {
+        void clearPendingPayment(verifiedOrderId);
         router.replace({
           pathname: '/payment-failure',
           params: {
@@ -225,70 +276,17 @@ export function PaymentPendingScreen() {
     if (!orderId || !autoStart) {
       return;
     }
-    void checkStatus({ fromPoll: true });
-    // Intentionally once on mount for this orderId.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderId, autoStart]);
-
-  const retryPayment = useCallback(async () => {
-    if (retrying || !orderId) {
-      return;
-    }
-    if (LIVE_CASHFREE_CHECKOUT_BLOCKED) {
-      setMessage(LIVE_PAYMENT_BLOCKED_MESSAGE);
-      return;
-    }
-    setRetrying(true);
-    try {
-      const pending = await loadPendingPayment();
-      if (!pending || pending.orderId !== orderId || !pending.paymentSessionId) {
-        setMessage('This payment session is no longer available. Return to checkout to start a new payment.');
-        return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      if (isCodAttempt) {
+        void checkCodOrder();
+      } else {
+        void checkStatus({ fromPoll: true });
       }
-      if (isCashfreeNativeCheckoutAvailable()) {
-        const reopenPendingVerify = (verifiedOrderId: string) => {
-          unbindCashfreeCheckoutCallbacks();
-          pollAttemptRef.current = 0;
-          setPollExhausted(false);
-          void checkStatus();
-          if (verifiedOrderId && verifiedOrderId !== orderId) {
-            router.replace({
-              pathname: '/payment-pending',
-              params: {
-                orderId: verifiedOrderId,
-                amount: String(pending.amount),
-                currency: pending.currency,
-                auto: '1',
-              },
-            });
-          }
-        };
-        const started = startCashfreeNativeCheckout(
-          { paymentSessionId: pending.paymentSessionId, orderId: pending.orderId },
-          {
-            onVerify: reopenPendingVerify,
-            onError: (_errMessage, failedOrderId) => reopenPendingVerify(failedOrderId),
-          },
-        );
-        if (started.ok) {
-          return;
-        }
-      }
-      router.push({
-        pathname: '/payment-checkout',
-        params: {
-          orderId: pending.orderId,
-          paymentSessionId: pending.paymentSessionId,
-          amount: String(pending.amount),
-          currency: pending.currency,
-        },
-      });
-    } finally {
-      if (mounted.current) {
-        setRetrying(false);
-      }
-    }
-  }, [checkStatus, orderId, retrying]);
+    });
+    return () => { active = false; };
+  }, [checkCodOrder, checkStatus, isCodAttempt, orderId, autoStart]);
 
   if (hydrated && !session && !canUseDevelopmentHome(devSession)) {
     return <Redirect href="/login" />;
@@ -329,7 +327,9 @@ export function PaymentPendingScreen() {
             )}
           </View>
           <Text style={styles.kicker}>Mayapur Bazaar</Text>
-          <Text style={styles.heroTitle}>{confirming ? 'Confirming payment' : 'Almost there'}</Text>
+          <Text style={styles.heroTitle}>
+            {isCodAttempt ? (confirming ? 'Checking your order' : 'Order status') : (confirming ? 'Confirming payment' : 'Almost there')}
+          </Text>
           {amount > 0 ? <Text style={styles.amount}>{formatRupee(amount)}</Text> : null}
           <Text style={styles.heroBody}>{message}</Text>
         </View>
@@ -344,32 +344,15 @@ export function PaymentPendingScreen() {
         {pollExhausted ? (
           <View style={styles.actions}>
             <PrimaryButton
-              label="Try confirming again"
+              label={isCodAttempt ? 'Check order again' : 'Try confirming payment'}
               loading={checking}
               showArrow={false}
               onPress={() => {
                 pollAttemptRef.current = 0;
                 setPollExhausted(false);
-                void checkStatus();
+                void (isCodAttempt ? checkCodOrder() : checkStatus());
               }}
             />
-            <Pressable
-              accessibilityRole="button"
-              disabled={retrying || LIVE_CASHFREE_CHECKOUT_BLOCKED}
-              onPress={() => void retryPayment()}
-              style={({ pressed }) => [
-                styles.secondary,
-                pressed && styles.pressed,
-                (retrying || LIVE_CASHFREE_CHECKOUT_BLOCKED) && styles.inactive,
-              ]}>
-              <Text style={styles.secondaryLabel}>
-                {LIVE_CASHFREE_CHECKOUT_BLOCKED
-                  ? 'Payments temporarily disabled'
-                  : retrying
-                    ? 'Opening Cashfree…'
-                    : 'Open Cashfree again'}
-              </Text>
-            </Pressable>
             <Pressable
               accessibilityRole="button"
               onPress={() => router.replace('/orders')}
@@ -378,7 +361,11 @@ export function PaymentPendingScreen() {
             </Pressable>
           </View>
         ) : (
-          <Text style={styles.waitHint}>Please wait — you’ll be taken to confirmation automatically.</Text>
+          <Text style={styles.waitHint}>
+            {isCodAttempt
+              ? 'Checking the server order record. Your cart stays unchanged until the order is confirmed.'
+              : 'Please wait — only server-verified payment can confirm this order.'}
+          </Text>
         )}
       </ScrollView>
     </View>

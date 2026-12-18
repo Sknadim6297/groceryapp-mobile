@@ -47,9 +47,9 @@ function amount(value: unknown): number | null {
 }
 
 /**
- * Parse only a server verification response tied to both the requested order and a
- * concrete payment transaction. The current ASP.NET response schema is not documented;
- * unknown/incomplete shapes deliberately remain unverified.
+ * Parse the server's verification response tied to the requested order. Flat ASP.NET
+ * order verification is trusted only with a matching ID, amount, and currency; nested
+ * transaction payloads must additionally identify the matching transaction.
  */
 export function parseCashfreeVerificationResponse(input: {
   httpStatus: number;
@@ -80,6 +80,7 @@ export function parseCashfreeVerificationResponse(input: {
   const payment =
     asRecord(recordField(data, 'Payment', 'payment', 'Transaction', 'transaction')) ??
     asRecord(recordField(envelope, 'Payment', 'payment', 'Transaction', 'transaction'));
+  const hasNestedTransaction = payment != null;
   const detail = payment ?? data ?? envelope;
   const apiStatuses = [...uniqueTexts(envelope, 'Status', 'status'), ...uniqueTexts(data, 'Status', 'status')];
   const apiStatus = apiStatuses[0] ?? null;
@@ -146,19 +147,24 @@ export function parseCashfreeVerificationResponse(input: {
     !responseOrderId ||
     responseOrderIds.some((order) => order !== requestedOrderId) ||
     responseOrderId !== requestedOrderId ||
-    !transactionOrderId ||
-    transactionOrderIds.some((order) => order !== requestedOrderId) ||
-    transactionOrderId !== requestedOrderId
+    (hasNestedTransaction && (
+      !transactionOrderId ||
+      transactionOrderIds.some((order) => order !== requestedOrderId) ||
+      transactionOrderId !== requestedOrderId
+    ))
   ) {
     return { ...parsed, rejection: 'order' };
   }
   if (
-    !transactionId ||
-    transactionIds.length !== 1 ||
-    transactionIdAliases.some((value) => value !== transactionId) ||
     !paymentStatus ||
     paymentStatuses.length !== 1 ||
-    paymentStatusAliases.some((value) => value.toLowerCase() !== paymentStatus.toLowerCase())
+    paymentStatusAliases.some((value) => value.toLowerCase() !== paymentStatus.toLowerCase()) ||
+    (hasNestedTransaction && (
+      !transactionId ||
+      transactionIds.length !== 1 ||
+      transactionIdAliases.some((value) => value !== transactionId)
+    )) ||
+    (!hasNestedTransaction && transactionIds.length > 1)
   ) {
     return { ...parsed, rejection: 'transaction' };
   }
@@ -177,6 +183,69 @@ export function parseCashfreeVerificationResponse(input: {
   }
 
   return { ...parsed, valid: true };
+}
+
+export type CodOrderCreationFields = {
+  valid: boolean;
+  orderId: string | null;
+  paymentMode: string | null;
+  paymentStatus: string | null;
+  orderStatus: string | null;
+  amount: number | null;
+  currency: string | null;
+};
+
+export function parseCodOrderCreationResponse(input: {
+  httpStatus: number;
+  requestedOrderId: string;
+  expectedAmount: number;
+  body: unknown;
+}): CodOrderCreationFields {
+  const base: CodOrderCreationFields = {
+    valid: false,
+    orderId: null,
+    paymentMode: null,
+    paymentStatus: null,
+    orderStatus: null,
+    amount: null,
+    currency: null,
+  };
+  if (input.httpStatus < 200 || input.httpStatus >= 300) return base;
+
+  const envelope = firstRecord(input.body);
+  if (!envelope || text(recordField(envelope, 'Status', 'status'))?.toLowerCase() !== 'success') {
+    return base;
+  }
+
+  const orderId = text(recordField(envelope, 'OrderId', 'orderId', 'order_id'));
+  const paymentMode = text(recordField(envelope, 'PaymentMode', 'paymentMode', 'payment_mode'));
+  const paymentStatus = text(recordField(envelope, 'PaymentStatus', 'paymentStatus', 'payment_status'));
+  const orderStatus = text(recordField(envelope, 'OrderStatus', 'orderStatus', 'order_status'));
+  const parsedAmount = amount(recordField(envelope, 'OrderAmount', 'orderAmount', 'order_amount', 'Amount', 'amount'));
+  const currency = text(recordField(envelope, 'Currency', 'currency'));
+  const failedStatuses = ['failed', 'failure', 'error', 'cancelled', 'canceled', 'rejected'];
+  const idMatches = orderId === input.requestedOrderId.trim();
+  const modeMatches = paymentMode?.toUpperCase() === 'COD';
+  const orderStatusSafe = Boolean(orderStatus && !failedStatuses.includes(orderStatus.toLowerCase()));
+  const paymentStatusSafe = Boolean(paymentStatus && !failedStatuses.includes(paymentStatus.toLowerCase()));
+  const amountMatches =
+    Number.isFinite(input.expectedAmount) &&
+    input.expectedAmount > 0 &&
+    parsedAmount != null &&
+    parsedAmount > 0 &&
+    Math.round(parsedAmount * 100) === Math.round(input.expectedAmount * 100);
+  const currencyMatches = currency?.toUpperCase() === 'INR';
+
+  return {
+    ...base,
+    valid: idMatches && modeMatches && orderStatusSafe && paymentStatusSafe && amountMatches && currencyMatches,
+    orderId,
+    paymentMode,
+    paymentStatus,
+    orderStatus,
+    amount: parsedAmount,
+    currency,
+  };
 }
 
 /** Coalesce overlapping verification calls for one order without caching their result. */

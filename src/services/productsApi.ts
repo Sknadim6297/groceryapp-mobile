@@ -10,11 +10,22 @@ import {
 } from '@/utils/productImageSource';
 
 export type ProductsApiResult =
-  | { ok: true; products: DemoProduct[]; rawCount: number }
+  | {
+      ok: true;
+      products: DemoProduct[];
+      rawCount: number;
+      /** True when another page may exist (last page returned a full pageSize). */
+      hasMore?: boolean;
+      page?: number;
+    }
   | { ok: false; message: string; cancelled?: boolean };
 
 /** List payload is smaller with split productimages API, but Image1 Base64 can still be multi-MB. */
 export const PRODUCTS_REQUEST_TIMEOUT_MS = 45_000;
+/** Matches API default; keep pages small so Home can paint before later pages arrive. */
+export const PRODUCTS_PAGE_SIZE = 50;
+/** Safety cap — 100 × 50 = 5,000 products max per company load. */
+export const PRODUCTS_MAX_PAGES = 100;
 
 const MAX_TRANSIENT_RETRIES = 2;
 const RETRY_BASE_DELAY_MS = 700;
@@ -23,6 +34,15 @@ type FetchProductsOptions = {
   signal?: AbortSignal;
   /** When true, do not join an in-flight request (used after aborting a superseded refresh). */
   force?: boolean;
+  pageSize?: number;
+  /**
+   * Called after each successful page so the UI can paint page 1 immediately
+   * while later pages merge in. Not invoked for empty first pages.
+   */
+  onPage?: (
+    products: DemoProduct[],
+    meta: { page: number; hasMore: boolean; accumulated: number },
+  ) => void;
 };
 
 type InFlightEntry = {
@@ -72,10 +92,12 @@ function resolveBrandImageUrl(value: unknown): string | null {
     const url = new URL(imagePath, `${API_BASE_URL}/`);
     const company = url.searchParams.get('company');
     const version = url.searchParams.get('v');
+    const apiOrigin = new URL(API_BASE_URL).origin;
     if (
       (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+      url.origin !== apiOrigin ||
       url.pathname !== BRAND_IMAGE_PATH ||
-      !company?.trim() ||
+      !company || company !== PRODUCTS_COMPANY ||
       !version ||
       !BRAND_IMAGE_VERSION.test(version)
     ) {
@@ -336,8 +358,10 @@ function isTransientHttpStatus(status: number): boolean {
   return status === 0 || status === 408 || status === 429 || status >= 500;
 }
 
-async function fetchProductsWithRetry(
+async function fetchProductsPageOnce(
   company: string,
+  page: number,
+  pageSize: number,
   signal?: AbortSignal,
 ): Promise<ProductsApiResult> {
   let lastFailure: ProductsApiResult = {
@@ -353,7 +377,11 @@ async function fetchProductsWithRetry(
     const started = Date.now();
     const response = await getJson(
       PRODUCTS_API.list,
-      { company },
+      {
+        company,
+        page: String(page),
+        pageSize: String(pageSize),
+      },
       { signal, timeoutMs: PRODUCTS_REQUEST_TIMEOUT_MS },
     );
 
@@ -361,12 +389,13 @@ async function fetchProductsWithRetry(
       return { ok: false, message: 'Request cancelled.', cancelled: true };
     }
 
-    // Successful HTTP — normalize once (avoid double GET on map failure paths).
     if (response.status >= 200 && response.status < 300) {
       if (looksLikeFailure(response.body)) {
         return {
           ok: false,
-          message: serverMessage(response.body) ?? 'The server did not return products for this company.',
+          message:
+            serverMessage(response.body) ??
+            'The server did not return products for this company.',
         };
       }
 
@@ -382,18 +411,11 @@ async function fetchProductsWithRetry(
         products.push(mapped);
       }
 
-      if (products.length === 0) {
-        return {
-          ok: false,
-          message:
-            serverMessage(response.body) ??
-            'No product records with id, name, and price were returned. Ask the backend for a published JSON sample.',
-        };
-      }
-
       if (typeof globalThis !== 'undefined' && (globalThis as { __DEV__?: boolean }).__DEV__) {
         console.info('[products-api]', {
           company: `${company.slice(0, 2)}…${company.slice(-2)}`,
+          page,
+          pageSize,
           ms: Date.now() - started,
           rawCount: candidates.length,
           mapped: products.length,
@@ -401,7 +423,14 @@ async function fetchProductsWithRetry(
         });
       }
 
-      return { ok: true, products, rawCount: candidates.length };
+      // Empty page is a valid end-of-catalogue (or empty store), not a transport failure.
+      return {
+        ok: true,
+        products,
+        rawCount: candidates.length,
+        page,
+        hasMore: products.length >= pageSize,
+      };
     }
 
     lastFailure = {
@@ -429,7 +458,10 @@ async function fetchProductsWithRetry(
   return lastFailure;
 }
 
-/** GET /api/values/products?company={company} — deduped, abortable, retried on transient failures. */
+/**
+ * GET /api/values/products — incremental pages (default 50).
+ * Page 1 paints first; later pages merge without one giant catalogue request.
+ */
 export async function fetchProducts(
   company: string = PRODUCTS_COMPANY,
   options?: FetchProductsOptions,
@@ -446,11 +478,75 @@ export async function fetchProducts(
     return inFlight.promise;
   }
 
-  const promise = fetchProductsWithRetry(trimmed, options?.signal).finally(() => {
+  const pageSize = Math.min(
+    200,
+    Math.max(1, options?.pageSize ?? PRODUCTS_PAGE_SIZE),
+  );
+  const signal = options?.signal;
+  const onPage = options?.onPage;
+
+  const promise = (async (): Promise<ProductsApiResult> => {
+    const accumulated: DemoProduct[] = [];
+    const seen = new Set<string>();
+    let rawCount = 0;
+    let page = 1;
+    let hasMore = true;
+
+    while (hasMore && page <= PRODUCTS_MAX_PAGES) {
+      if (signal?.aborted) {
+        return { ok: false, message: 'Request cancelled.', cancelled: true };
+      }
+
+      const pageResult = await fetchProductsPageOnce(trimmed, page, pageSize, signal);
+      if (!pageResult.ok) {
+        // Keep any pages already painted; surface the failure only if nothing loaded.
+        if (accumulated.length > 0) {
+          return {
+            ok: true,
+            products: accumulated,
+            rawCount,
+            page: page - 1,
+            hasMore: false,
+          };
+        }
+        return pageResult;
+      }
+
+      rawCount += pageResult.rawCount;
+      for (const product of pageResult.products) {
+        if (seen.has(product.id)) {
+          continue;
+        }
+        seen.add(product.id);
+        accumulated.push(product);
+      }
+
+      hasMore = pageResult.hasMore === true;
+      onPage?.(accumulated, {
+        page,
+        hasMore,
+        accumulated: accumulated.length,
+      });
+
+      if (!hasMore) {
+        break;
+      }
+      page += 1;
+    }
+
+    return {
+      ok: true,
+      products: accumulated,
+      rawCount,
+      page: Math.max(1, page),
+      hasMore: false,
+    };
+  })().finally(() => {
     if (inFlight?.promise === promise) {
       inFlight = null;
     }
   });
+
   inFlight = { company: trimmed, promise };
   return promise;
 }

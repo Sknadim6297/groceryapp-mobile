@@ -4,12 +4,12 @@ import {
   isLiveCashfreeCheckoutBlocked,
   LIVE_PAYMENT_BLOCKED_MESSAGE,
 } from '@/constants/cashfree';
-import { DEVELOPMENT_COD_ENABLED } from '@/constants/preview';
 import { getJson, postJson } from '@/services/api/http';
 import { safeServerMessage } from '@/services/api/interpretCustomerResponse';
 import type {
   CashfreeCartItemModel,
   CashfreeDeliveryAddressModel,
+  CashOnDeliveryCreateResult,
   CashfreePaymentCreateRequest,
   CashfreePaymentCreateResult,
   CashfreePaymentVerifyResult,
@@ -20,6 +20,7 @@ import { deliveryCoordinatesOf } from '@/utils/deliveryCoordinates';
 import { mapVerifyOutcome } from '@/utils/paymentStatus';
 import { normalizePostalCode } from '@/utils/savedAddressValidation';
 import {
+  parseCodOrderCreationResponse,
   parseCashfreeVerificationResponse,
   singleFlightByOrder,
 } from '@/services/paymentVerification';
@@ -165,11 +166,13 @@ export function buildCashfreePaymentRequest(input: {
   }[];
   isCartCheckout?: boolean;
   extraInstructions?: string;
+  clientOrderId?: string;
 }): CashfreePaymentCreateRequest {
   const phone = input.customerPhone.replace(/\D/g, '').slice(-10);
   const name = input.customerName.trim() || 'Mayapur Bazaar Customer';
 
   return {
+    ...(input.clientOrderId?.trim() ? { ClientOrderId: input.clientOrderId.trim() } : {}),
     CustomerId: input.customerId.trim() || phone,
     CustomerName: name,
     CustomerPhone: phone,
@@ -197,6 +200,9 @@ function preparePaymentPayload(request: CashfreePaymentCreateRequest):
   const totalAmount = roundCurrency(Number(request.TotalAmount));
   if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
     return { message: 'A valid payable total amount is required.' };
+  }
+  if (request.ClientOrderId && !/^A[0-9A-F]{18}$/i.test(request.ClientOrderId.trim())) {
+    return { message: 'The checkout request ID is invalid. Restart checkout before trying again.' };
   }
   const phone = request.CustomerPhone.replace(/\D/g, '').slice(-10);
   if (phone.length < 10) {
@@ -235,6 +241,7 @@ function preparePaymentPayload(request: CashfreePaymentCreateRequest):
   }
 
   const payload: CashfreePaymentCreateRequest = {
+    ...(request.ClientOrderId?.trim() ? { ClientOrderId: request.ClientOrderId.trim().toUpperCase() } : {}),
     CustomerId: request.CustomerId.trim() || phone,
     CustomerName: request.CustomerName.trim() || 'Mayapur Bazaar Customer',
     CustomerPhone: phone,
@@ -266,109 +273,43 @@ function preparePaymentPayload(request: CashfreePaymentCreateRequest):
   return { payload };
 }
 
-let developmentCodAttempted = false;
-
-export function hasSubmittedDevelopmentCod(): boolean {
-  return developmentCodAttempted;
-}
-
-const DIAGNOSTIC_STATUS = new Set([
-  'SUCCESS', 'FAILED', 'ERROR', 'OK', 'CREATED', 'CONFIRMED', 'PLACED', 'APPROVED',
-  'UNPAID', 'PENDING', 'NOT_PAID', 'CASH_DUE', 'DUE', 'PAID', 'COD', 'ONLINE',
-  'CASH_ON_DELIVERY',
-]);
-
-function createCodMessageSanitizer(payload: CashfreePaymentCreateRequest) {
-  const address = payload.DeliveryAddress;
-  const echoedValues = [
-    payload.CustomerId, payload.CustomerName, payload.CustomerPhone, payload.CustomerEmail,
-    address.AddressId, address.ReceiverName, address.ReceiverPhone, address.AddressLine1,
-    address.AddressLine2, address.Landmark, address.City, address.State, address.Pincode,
-    address.DeliveryInstructions,
-  ]
-    .map((value) => value.trim())
-    .filter(Boolean)
-    .sort((a, b) => b.length - a.length);
-
-  return (message: string): string => {
-    let sanitized = message
-      .split(/\r?\n\s*(?:at\s|stack\s*trace|inner\s+exception)/i, 1)[0]
-      .replace(/<[^>]*>/g, ' ');
-    for (const value of echoedValues) {
-      const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      sanitized = sanitized.replace(
-        new RegExp(`(^|[^\\w])${escaped}(?=$|[^\\w])`, 'gi'),
-        '$1[redacted]',
-      );
-    }
-
-    return sanitized
-      .replace(/\b(?:bearer|basic)\s+[A-Za-z0-9._~+\/=-]+/gi, '[redacted credential]')
-      .replace(/\b(?:https?:\/\/|www\.)[^\s<>"']+/gi, '[redacted URL]')
-      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted email]')
-      .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted credential]')
-      .replace(/\b(?:(?:access|refresh|payment|session)[_ ]?)?(?:otp|token|secret|password|authorization|cookie|session(?:[_ ]?id)?|api[_ ]?key|customer[_ ]?id|order[_ ]?id)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '[redacted sensitive field]')
-      .replace(/(?:\+?\d[ .()-]*){7,}/g, '[redacted number]')
-      .replace(/\b\d{4,}\b/g, '[redacted number]')
-      .replace(/\b[A-Za-z0-9_-]{24,}\b/g, '[redacted identifier]')
-      .replace(/[\u0000-\u001f\u007f]/g, ' ')
-      .replace(/\s{2,}/g, ' ')
-      .trim()
-      .slice(0, 500);
-  };
-}
-
-function redactCodResponse(
-  value: unknown,
-  sanitizeMessage: (message: string) => string,
-  field = '',
-  depth = 0,
-): unknown {
-  if (value == null || typeof value === 'boolean') return value ?? null;
-  if (depth >= 6) return '[truncated]';
-  if (Array.isArray(value)) {
-    return value.slice(0, 10).map((entry) => redactCodResponse(entry, sanitizeMessage, field, depth + 1));
-  }
-  if (typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).slice(0, 40).map(([key, child], index) => {
-      const safeKey = /^[A-Za-z_][A-Za-z0-9_-]{0,47}$/.test(key) && !/\d{5,}/.test(key);
-      const sensitive = /token|secret|pass|otp|auth|cookie|session|address|phone|mobile|email|name|coordinates|latitude|longitude/i.test(key);
-      return [
-        safeKey ? key : `[redacted key ${index + 1}]`,
-        safeKey && !sensitive ? redactCodResponse(child, sanitizeMessage, key, depth + 1) : '[redacted]',
-      ];
-    }));
-  }
-  if (typeof value === 'string' && /^message$/i.test(field)) return sanitizeMessage(value);
-  if (typeof value === 'string' && /^(status|order_?status|payment_?(status|mode|method))$/i.test(field)) {
-    const status = value.trim().toUpperCase().replace(/[ -]+/g, '_');
-    if (DIAGNOSTIC_STATUS.has(status)) return value.trim();
-  }
-  return `[redacted ${typeof value}]`;
-}
-
-/** One explicit test request per app session. Never interprets success or requires a Cashfree session. */
-export async function submitDevelopmentCod(request: CashfreePaymentCreateRequest): Promise<number> {
-  if (!DEVELOPMENT_COD_ENABLED || developmentCodAttempted) {
-    throw new Error('The COD test is unavailable or has already been sent.');
-  }
+export async function placeCashOnDeliveryOrder(
+  request: CashfreePaymentCreateRequest,
+): Promise<CashOnDeliveryCreateResult> {
   const prepared = preparePaymentPayload({ ...request, PaymentMode: 'COD' });
-  if ('message' in prepared) throw new Error(prepared.message);
+  if ('message' in prepared) return { status: 'Failed', message: prepared.message };
+  const { payload } = prepared;
+  if (!payload.ClientOrderId) {
+    return { status: 'Failed', message: 'A checkout request ID is required to place this order safely.' };
+  }
 
-  developmentCodAttempted = true;
-  const result = await postJson(PAYMENT_API.create, prepared.payload, { suppressDevLog: true });
-  console.info('[customer-cod-diagnostic]', JSON.stringify({
-    endpoint: PAYMENT_API.create,
-    status: result.status,
-    request: {
-      paymentMode: prepared.payload.PaymentMode,
-      fields: Object.keys(prepared.payload),
-      deliveryAddressFields: Object.keys(prepared.payload.DeliveryAddress),
-      cartItemFields: Object.keys(prepared.payload.CartItems[0] ?? {}),
-    },
-    body: redactCodResponse(result.body, createCodMessageSanitizer(prepared.payload)),
-  }));
-  return result.status;
+  const result = await postJson(PAYMENT_API.placeCOD, payload, { timeoutMs: 45000 });
+  const parsed = parseCodOrderCreationResponse({
+    httpStatus: result.status,
+    requestedOrderId: payload.ClientOrderId,
+    expectedAmount: payload.TotalAmount,
+    body: result.body,
+  });
+  if (parsed.valid && parsed.orderId && parsed.orderStatus && parsed.paymentStatus && parsed.amount != null && parsed.currency) {
+    return {
+      status: 'Success',
+      message: safeServerMessage(result.body) ?? 'COD order placed successfully.',
+      orderId: parsed.orderId,
+      orderStatus: parsed.orderStatus,
+      paymentStatus: parsed.paymentStatus,
+      orderAmount: parsed.amount,
+      currency: parsed.currency,
+    };
+  }
+
+  const record = firstRecord(result.body);
+  const returnedOrderId = textField(record?.OrderId, record?.orderId, record?.order_id);
+  const message = safeServerMessage(result.body) ??
+    (result.status === 0 ? 'Order status is being checked. Review My Orders before trying again.' : 'Could not confirm COD order creation.');
+  if (result.status === 0 || result.status >= 500 || returnedOrderId) {
+    return { status: 'Unknown', message, orderId: returnedOrderId ?? payload.ClientOrderId };
+  }
+  return { status: 'Failed', message };
 }
 
 /**
@@ -386,28 +327,18 @@ export async function createCashfreePaymentOrder(
   if ('message' in prepared) return { status: 'Failed', message: prepared.message };
   const { payload } = prepared;
   const totalAmount = payload.TotalAmount;
+  if (!payload.ClientOrderId) {
+    return { status: 'Failed', message: 'A checkout request ID is required to start payment safely.' };
+  }
 
-  const result = await postJson(PAYMENT_API.create, payload);
+  const result = await postJson(PAYMENT_API.create, payload, { timeoutMs: 35000 });
   const record = unwrapPayloadRecord(result.body);
   const status = textField(record?.Status, record?.status) ?? (result.status >= 200 && result.status < 300 ? 'Unknown' : 'Failed');
   const message =
     safeServerMessage(result.body) ??
     textField(record?.Message, record?.message) ??
     (result.status === 0 ? 'Unable to connect. Please try again.' : 'Could not create payment order.');
-
-  if (!isSuccessStatus(status)) {
-    return {
-      status: status === 'Failed' || status === 'Error' ? (status as 'Failed' | 'Error') : 'Failed',
-      message,
-    };
-  }
-
   const orderId = textField(record?.OrderId, record?.orderId, record?.order_id);
-  const paymentSessionId = textField(
-    record?.PaymentSessionId,
-    record?.paymentSessionId,
-    record?.payment_session_id,
-  );
   const orderAmount =
     numberField(
       record?.OrderAmount,
@@ -420,6 +351,41 @@ export async function createCashfreePaymentOrder(
     ) ?? totalAmount;
   const currency = textField(record?.Currency, record?.currency) ?? payload.Currency;
 
+  if (
+    status.toLowerCase() === 'pending' ||
+    result.status === 0 ||
+    result.status >= 500 ||
+    (Boolean(orderId) && !isSuccessStatus(status))
+  ) {
+    return {
+      status: 'Pending',
+      message: 'Payment order status is unresolved. Check this order before starting another payment.',
+      orderId: orderId ?? payload.ClientOrderId,
+      orderAmount,
+      currency,
+    };
+  }
+  if (!isSuccessStatus(status)) {
+    return {
+      status: status === 'Failed' || status === 'Error' ? (status as 'Failed' | 'Error') : 'Failed',
+      message,
+    };
+  }
+
+  const paymentSessionId = textField(
+    record?.PaymentSessionId,
+    record?.paymentSessionId,
+    record?.payment_session_id,
+  );
+  if (orderId && !paymentSessionId) {
+    return {
+      status: 'Pending',
+      message: 'Payment session creation is unresolved. Check order status before retrying.',
+      orderId,
+      orderAmount,
+      currency,
+    };
+  }
   if (!orderId || !paymentSessionId) {
     return {
       status: 'Failed',
@@ -434,6 +400,7 @@ export async function createCashfreePaymentOrder(
     paymentSessionId,
     orderAmount,
     currency,
+    ...(record?.ExistingOrder === true ? { existingOrder: true } : {}),
   };
 }
 

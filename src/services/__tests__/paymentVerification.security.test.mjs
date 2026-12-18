@@ -3,6 +3,7 @@ import { afterEach, describe, it } from 'node:test';
 
 import {
   isCashfreeVerifiedAmountAcceptable,
+  parseCodOrderCreationResponse,
   parseCashfreeVerificationResponse,
   singleFlightByOrder,
 } from '../paymentVerification.ts';
@@ -33,6 +34,73 @@ describe('Cashfree verification security', () => {
     });
     assert.equal(result.valid, true);
     assert.equal(result.transactionId, 'txn-456');
+    assert.equal(mapVerifyOutcome({ apiStatus: result.apiStatus, paymentStatus: result.paymentStatus }).isPaid, true);
+  });
+
+  it('accepts a matching persisted COD order response', () => {
+    const result = parseCodOrderCreationResponse({
+      httpStatus: 200,
+      requestedOrderId: 'A0123456789ABCDEF01',
+      expectedAmount: 250,
+      body: {
+        Status: 'Success',
+        OrderId: 'A0123456789ABCDEF01',
+        PaymentMode: 'COD',
+        PaymentStatus: 'PENDING',
+        OrderStatus: 'CONFIRMED',
+        OrderAmount: 250,
+        Currency: 'INR',
+      },
+    });
+    assert.equal(result.valid, true);
+  });
+
+  it('rejects COD responses that mismatch identity, amount, method, or order success', () => {
+    const base = {
+      Status: 'Success',
+      OrderId: 'A0123456789ABCDEF01',
+      PaymentMode: 'COD',
+      PaymentStatus: 'PENDING',
+      OrderStatus: 'CONFIRMED',
+      OrderAmount: 250,
+      Currency: 'INR',
+    };
+    for (const body of [
+      { ...base, OrderId: 'A1123456789ABCDEF01' },
+      { ...base, PaymentMode: 'ONLINE' },
+      { ...base, PaymentStatus: 'FAILED' },
+      { ...base, OrderStatus: 'CANCELLED' },
+      { ...base, OrderAmount: 249 },
+      { ...base, Currency: 'USD' },
+      { ...base, Status: 'Failed' },
+    ]) {
+      assert.equal(
+        parseCodOrderCreationResponse({
+          httpStatus: 200,
+          requestedOrderId: 'A0123456789ABCDEF01',
+          expectedAmount: 250,
+          body,
+        }).valid,
+        false,
+      );
+    }
+  });
+
+  it('accepts the current flat server-verified response without a transaction id', () => {
+    const result = parseCashfreeVerificationResponse({
+      httpStatus: 200,
+      requestedOrderId: 'order-123',
+      body: {
+        Status: 'Success',
+        OrderId: 'order-123',
+        PaymentStatus: 'PAID',
+        Amount: 250,
+        Currency: 'INR',
+        Message: 'Payment successful. Order confirmed.',
+      },
+    });
+    assert.equal(result.valid, true);
+    assert.equal(result.transactionId, null);
     assert.equal(mapVerifyOutcome({ apiStatus: result.apiStatus, paymentStatus: result.paymentStatus }).isPaid, true);
   });
 
@@ -108,12 +176,20 @@ describe('Cashfree verification security', () => {
     assert.equal(result.rejection, 'transaction');
   });
 
-  it('rejects a paid response without its transaction reference or amount', () => {
+  it('requires a valid amount and INR currency for a flat server-confirmed paid response', () => {
     assert.equal(
       parseCashfreeVerificationResponse({
         httpStatus: 200,
         requestedOrderId: 'order-123',
         body: verifiedBody({ TransactionId: undefined }),
+      }).valid,
+      true,
+    );
+    assert.equal(
+      parseCashfreeVerificationResponse({
+        httpStatus: 200,
+        requestedOrderId: 'order-123',
+        body: verifiedBody({ OrderAmount: undefined }),
       }).valid,
       false,
     );
@@ -121,7 +197,19 @@ describe('Cashfree verification security', () => {
       parseCashfreeVerificationResponse({
         httpStatus: 200,
         requestedOrderId: 'order-123',
-        body: verifiedBody({ OrderAmount: undefined }),
+        body: verifiedBody({ Currency: 'USD' }),
+      }).valid,
+      false,
+    );
+    assert.equal(
+      parseCashfreeVerificationResponse({
+        httpStatus: 200,
+        requestedOrderId: 'order-123',
+        body: {
+          Status: 'Success',
+          OrderId: 'order-123',
+          Payment: { payment_status: 'PAID', payment_amount: 250, payment_currency: 'INR' },
+        },
       }).valid,
       false,
     );

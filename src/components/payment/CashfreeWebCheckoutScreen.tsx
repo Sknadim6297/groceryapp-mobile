@@ -31,6 +31,8 @@ import {
 
 /** Let the user briefly see Cashfree’s success UI, then hand off to the app. */
 const SUCCESS_HANDOFF_MS = 3000;
+const CHECKOUT_LOAD_TIMEOUT_MS = 30000;
+const CHECKOUT_MAX_DURATION_MS = 120000;
 const CompatibleWebView = WebView as unknown as ComponentType<{
   ref?: RefObject<any>;
   originWhitelist?: string[];
@@ -87,6 +89,17 @@ export function CashfreeWebCheckoutScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!loading || handoffLabel || loadError) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setLoading(false);
+      setLoadError('Secure checkout is taking too long to open. Confirm payment status before retrying.');
+    }, CHECKOUT_LOAD_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [handoffLabel, loadError, loading]);
+
   const goConfirm = useCallback(
     (options?: { delayMs?: number; label?: string }) => {
       if (finished.current || !orderId) {
@@ -123,6 +136,14 @@ export function CashfreeWebCheckoutScreen() {
     },
     [amount, currency, orderId],
   );
+
+  useEffect(() => {
+    if (!orderId) return;
+    const timer = setTimeout(() => {
+      goConfirm({ delayMs: 0, label: 'Checkout timed out · checking payment status…' });
+    }, CHECKOUT_MAX_DURATION_MS);
+    return () => clearTimeout(timer);
+  }, [goConfirm, orderId]);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {

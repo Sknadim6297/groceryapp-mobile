@@ -18,7 +18,7 @@ export const CHECKOUT_PAYMENT_METHODS: readonly CheckoutPaymentMethod[] = [
   {
     id: 'cod',
     title: 'Cash on Delivery',
-    subtitle: 'Development test only',
+    subtitle: 'Pay in cash when your order arrives',
     icon: 'box',
     usesCashfree: false,
   },
