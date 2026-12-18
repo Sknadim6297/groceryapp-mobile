@@ -94,7 +94,7 @@ export type SubcategoriesApiResult =
   | { ok: false; message: string; cancelled?: boolean };
 
 export type ProductImagesApiResult =
-  | { ok: true; images: ImageSource[] }
+  | { ok: true; images: ImageSource[]; primaryImage?: ImageSource }
   | { ok: false; message: string; cancelled?: boolean };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -343,7 +343,7 @@ export async function fetchSubcategories(
   return { ok: true, subcategories };
 }
 
-/** GET /api/values/productimages?company={company}&ProductId={ProductId} — Image2–4. */
+/** Lazy full-quality product gallery — original Image1 and Image2–4. */
 export async function fetchProductImages(
   productId: string,
   company: string = PRODUCTS_COMPANY,
@@ -388,6 +388,7 @@ export async function fetchProductImages(
 
   const rows = extractRows(response.body);
   const images: ImageSource[] = [];
+  let primaryImage: ImageSource | undefined;
   const seen = new Set<string>();
   const push = (value: unknown) => {
     const source = normalizeProductImageSource(value);
@@ -415,14 +416,16 @@ export async function fetchProductImages(
       }
       continue;
     }
+    if (!primaryImage) {
+      primaryImage = normalizeProductImageSource(record.Image1 ?? record.image1) ?? undefined;
+    }
     push(record.Image2 ?? record.image2);
     push(record.Image3 ?? record.image3);
     push(record.Image4 ?? record.image4);
-    push(record.Image1 ?? record.image1);
     push(record.ImageUrl ?? record.imageUrl ?? record.Image ?? record.image);
   }
 
-  return { ok: true, images };
+  return { ok: true, images, ...(primaryImage ? { primaryImage } : {}) };
 }
 
 function hasUsableUri(image: ImageSource | undefined): boolean {

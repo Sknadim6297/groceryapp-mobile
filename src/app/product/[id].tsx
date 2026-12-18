@@ -1,3 +1,4 @@
+  // Lazy full-quality gallery: original Image1 and Image2–4 load only on product detail.
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';

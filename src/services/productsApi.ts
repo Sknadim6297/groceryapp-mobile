@@ -7,6 +7,7 @@ import { sanitizeProductBrand } from '@/utils/brandIdentity';
 import {
   collectProductImageSources,
   normalizeBoundedCategoryImageSource,
+  recyclingKeyForImageUri,
 } from '@/utils/productImageSource';
 
 export type ProductsApiResult =
@@ -20,7 +21,7 @@ export type ProductsApiResult =
     }
   | { ok: false; message: string; cancelled?: boolean };
 
-/** List payload is smaller with split productimages API, but Image1 Base64 can still be multi-MB. */
+/** Catalogue metadata is paginated; product thumbnails load independently. */
 export const PRODUCTS_REQUEST_TIMEOUT_MS = 45_000;
 /** Matches API default; keep pages small so Home can paint before later pages arrive. */
 export const PRODUCTS_PAGE_SIZE = 50;
@@ -54,6 +55,7 @@ let inFlight: InFlightEntry | null = null;
 
 const FAILURE_STATUS = /^(false|fail|failed|error|invalid)$/i;
 const BRAND_IMAGE_PATH = '/api/values/brand-image';
+const PRODUCT_IMAGE_PATH = '/api/values/product-image';
 const BRAND_IMAGE_VERSION = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -104,6 +106,29 @@ function resolveBrandImageUrl(value: unknown): string | null {
       return null;
     }
 
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function resolveProductImageUrl(value: unknown, productId: string): string | null {
+  const imagePath = textField(value);
+  if (!imagePath || !/^\d+$/.test(productId)) {
+    return null;
+  }
+
+  try {
+    const url = new URL(imagePath, `${API_BASE_URL}/`);
+    if (
+      (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+      url.origin !== new URL(API_BASE_URL).origin ||
+      url.pathname !== PRODUCT_IMAGE_PATH ||
+      url.searchParams.get('company') !== PRODUCTS_COMPANY ||
+      url.searchParams.get('productId') !== productId
+    ) {
+      return null;
+    }
     return url.toString();
   } catch {
     return null;
@@ -239,7 +264,13 @@ export function mapProductRecord(value: unknown, options?: MapProductOptions): D
     available = stock > 0;
   }
 
-  const sources = collectProductImageSources(record, { primaryOnly });
+  const productImageUrl = resolveProductImageUrl(
+    record.ProductImageUrl ?? record.productImageUrl,
+    id,
+  );
+  const sources = productImageUrl
+    ? [{ uri: productImageUrl, cacheKey: recyclingKeyForImageUri(productImageUrl) }]
+    : collectProductImageSources(record, { primaryOnly });
   if (sources.length === 0) {
     // Placeholder — CatalogImage shows the grey fallback for empty / failed uris.
     sources.push({ uri: '' });
@@ -376,7 +407,7 @@ async function fetchProductsPageOnce(
 
     const started = Date.now();
     const response = await getJson(
-      PRODUCTS_API.list,
+      PRODUCTS_API.catalogue,
       {
         company,
         page: String(page),

@@ -30,6 +30,7 @@ export const CUSTOMER_API = {
  */
 export const PRODUCTS_API = {
   list: '/api/values/products',
+  catalogue: '/api/values/products/catalogue',
 } as const;
 
 export const CATEGORIES_API = {

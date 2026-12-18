@@ -327,8 +327,12 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
             if (product.id !== id) {
               return product;
             }
-            const merged = mergeGalleryImages(product.image, result.images);
-            if (merged.length === product.images.length) {
+            const merged = result.primaryImage
+              ? mergeGalleryImages(result.primaryImage, result.images)
+              : mergeGalleryImages(product.image, result.images);
+            const unchanged = merged.length === product.images.length &&
+              merged.every((source, index) => imageKey(source) === imageKey(product.images[index]!));
+            if (unchanged) {
               return product;
             }
             changed = true;
@@ -345,7 +349,9 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
           }
           return prev;
         });
-        return result.images;
+        return result.primaryImage
+          ? [result.primaryImage, ...result.images]
+          : result.images;
       })().finally(() => {
         galleryInFlight.current.delete(id);
       });
