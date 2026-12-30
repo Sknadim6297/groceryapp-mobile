@@ -1,17 +1,40 @@
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
-import { AppIcon } from '@/components/ui/AppIcon';
-import { colors, fonts } from '@/constants/theme';
+import { AppIcon, type AppIconName } from '@/components/ui/AppIcon';
+import { PressScale, usePulse } from '@/components/ui/Motion';
+import { colors, control, fonts, homeLayout, radii } from '@/constants/theme';
 import type { ProductSortId } from '@/types/productFilters';
-import { sortLabel } from '@/utils/productFilters';
+import { hapticSelection } from '@/utils/haptics';
+import { DEFAULT_PRODUCT_SORT, sortLabel } from '@/utils/productFilters';
 
 type ProductFilterSortBarProps = {
   sort: ProductSortId;
   activeFilterCount: number;
   onOpenFilters: () => void;
   onOpenSort: () => void;
-  /** Single “Filter & Sort” control (quick-commerce category layout). */
-  variant?: 'split' | 'combined';
+  /** `toolbar` is a single scrolling row with one-tap filters. */
+  variant?: 'split' | 'toolbar';
+  quickFilters?: readonly QuickFilter[];
+  onClearAll?: () => void;
+};
+
+export type QuickFilter = {
+  id: string;
+  label: string;
+  active: boolean;
+  icon?: AppIconName;
+  /** Removable summary of a filter set in the sheet. */
+  removable?: boolean;
+  onPress: () => void;
+};
+
+const SHORT_SORT: Record<ProductSortId, string> = {
+  catalogue: 'Sort',
+  'price-asc': 'Price ↑',
+  'price-desc': 'Price ↓',
+  'name-asc': 'A to Z',
+  'name-desc': 'Z to A',
 };
 
 export function ProductFilterSortBar({
@@ -20,45 +43,93 @@ export function ProductFilterSortBar({
   onOpenFilters,
   onOpenSort,
   variant = 'split',
+  quickFilters = [],
+  onClearAll,
 }: ProductFilterSortBarProps) {
   const filtersActive = activeFilterCount > 0;
+  const badgePulse = usePulse(activeFilterCount, filtersActive);
+  const badgeMotion = useAnimatedStyle(() => ({ transform: [{ scale: 1 + badgePulse.get() * 0.3 }] }));
 
-  if (variant === 'combined') {
+  if (variant === 'toolbar') {
+    const sorted = sort !== DEFAULT_PRODUCT_SORT;
     return (
-      <View style={styles.row} testID="product-filter-sort-bar">
-        <Pressable
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        keyboardShouldPersistTaps="handled"
+        showsHorizontalScrollIndicator={false}
+        style={styles.toolbar}
+        contentContainerStyle={styles.toolbarContent}
+        testID="product-filter-sort-bar">
+        <PressScale
           accessibilityRole="button"
-          accessibilityLabel={
-            filtersActive
-              ? `Filter and Sort, ${activeFilterCount} filters active`
-              : `Filter and Sort, ${sortLabel(sort)}`
-          }
+          accessibilityLabel={filtersActive ? `Filters, ${activeFilterCount} active` : 'Filters'}
+          hitSlop={{ top: 4, bottom: 4 }}
           onPress={onOpenFilters}
-          onLongPress={onOpenSort}
-          style={({ pressed }) => [
-            styles.combined,
-            filtersActive && styles.pillActive,
-            pressed && styles.pressed,
-          ]}
+          style={[styles.tool, filtersActive && styles.toolActive]}
           testID="product-filters-button">
-          <AppIcon name="sliders" color={colors.text} size={16} />
-          <Text style={styles.pillLabel}>Filter & Sort</Text>
+          <AppIcon name="sliders" color={colors.text} size={15} strokeWidth={2.1} />
+          <Text maxFontSizeMultiplier={1.2} style={styles.toolLabel}>
+            Filters
+          </Text>
           {filtersActive ? (
-            <View style={styles.badge} accessibilityElementsHidden>
-              <Text style={styles.badgeText}>{activeFilterCount}</Text>
-            </View>
+            <Animated.View style={[styles.toolBadge, badgeMotion]} aria-hidden accessibilityElementsHidden>
+              <Text style={styles.toolBadgeText}>{activeFilterCount}</Text>
+            </Animated.View>
           ) : null}
-          <AppIcon name="chevronDown" color={colors.textSecondary} size={16} />
-        </Pressable>
-        <Pressable
+        </PressScale>
+        <PressScale
           accessibilityRole="button"
           accessibilityLabel={`Sort: ${sortLabel(sort)}`}
+          hitSlop={{ top: 4, bottom: 4 }}
           onPress={onOpenSort}
-          style={({ pressed }) => [styles.sortGhost, pressed && styles.pressed]}
+          style={[styles.tool, sorted && styles.toolActive]}
           testID="product-sort-button">
-          <AppIcon name="sort" color={colors.textSecondary} size={16} />
-        </Pressable>
-      </View>
+          <AppIcon name="sort" color={colors.text} size={15} strokeWidth={2.1} />
+          <Text maxFontSizeMultiplier={1.2} style={styles.toolLabel}>
+            {SHORT_SORT[sort]}
+          </Text>
+          <AppIcon name="chevronDown" color={colors.textSecondary} size={14} />
+        </PressScale>
+        {quickFilters.map((filter) => (
+          <PressScale
+            key={filter.id}
+            accessibilityRole={filter.removable ? 'button' : 'checkbox'}
+            accessibilityState={filter.removable ? undefined : { checked: filter.active }}
+            aria-checked={filter.removable ? undefined : filter.active}
+            accessibilityLabel={filter.removable ? `Remove filter ${filter.label}` : filter.label}
+            hitSlop={{ top: 4, bottom: 4 }}
+            onPress={() => {
+              void hapticSelection();
+              filter.onPress();
+            }}
+            style={[styles.tool, filter.active && styles.toolActive]}
+            testID={`quick-filter-${filter.id}`}>
+            {filter.removable ? null : (
+              <AppIcon
+                name={filter.active ? 'check' : (filter.icon ?? 'tag')}
+                color={colors.primaryInk}
+                size={14}
+                strokeWidth={2.3}
+              />
+            )}
+            <Text numberOfLines={1} maxFontSizeMultiplier={1.2} style={styles.toolLabel}>
+              {filter.label}
+            </Text>
+            {filter.removable ? <AppIcon name="close" color={colors.text} size={14} strokeWidth={2.2} /> : null}
+          </PressScale>
+        ))}
+        {filtersActive && onClearAll ? (
+          <PressScale
+            accessibilityRole="button"
+            accessibilityLabel="Clear all filters"
+            onPress={onClearAll}
+            style={styles.clear}
+            testID="quick-filter-clear">
+            <Text style={styles.clearLabel}>Clear all</Text>
+          </PressScale>
+        ) : null}
+      </ScrollView>
     );
   }
 
@@ -116,28 +187,63 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
-  combined: {
-    flex: 1,
+  toolbar: {
+    flexGrow: 0,
+  },
+  toolbarContent: {
+    gap: 8,
+    paddingHorizontal: homeLayout.gutter,
+    alignItems: 'center',
+  },
+  tool: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    minHeight: 40,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 999,
+    gap: 6,
+    minHeight: control.chip,
+    maxWidth: 200,
+    paddingHorizontal: 12,
+    borderRadius: radii.sm,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
     backgroundColor: colors.white,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
   },
-  sortGhost: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+  toolActive: {
+    borderColor: colors.primaryDark,
+    backgroundColor: colors.softYellow,
+  },
+  toolLabel: {
+    flexShrink: 1,
+    fontFamily: fonts.semibold,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.text,
+  },
+  toolBadge: {
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.white,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    backgroundColor: colors.ink,
+  },
+  toolBadgeText: {
+    fontFamily: fonts.bold,
+    fontSize: 11,
+    lineHeight: 13,
+    color: colors.primary,
+  },
+  clear: {
+    minHeight: control.chip,
+    paddingHorizontal: 8,
+    justifyContent: 'center',
+  },
+  clearLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.primaryInk,
+    textDecorationLine: 'underline',
   },
   pillActive: {
     borderColor: colors.primaryDark,

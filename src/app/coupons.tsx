@@ -18,17 +18,22 @@ import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { useToast } from '@/components/ui/AppToast';
-import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii } from '@/constants/theme';
+import { useCoupon } from '@/context/CouponContext';
+import { useMockCart } from '@/context/MockCartContext';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
 import { DEMO_COUPONS, isCouponExpired } from '@/data/demoCoupons';
+import { useCheckoutLines } from '@/hooks/useResolvedCartLines';
 import {
   activateDeviceCouponCollectionStore,
   loadCollectedCouponIds,
   saveCollectedCouponIds,
 } from '@/services/couponCollectionStore';
+import { buildCouponCartLines, listLiveCoupons, type LiveCoupon } from '@/services/couponsApi';
 import type { DemoCoupon } from '@/types/coupons';
+import { reviewCartLines } from '@/utils/cartReview';
+import { buildCheckoutBillForMode } from '@/utils/demoCheckoutBill';
 
 type CouponFilter = 'available' | 'collected' | 'expired';
 
@@ -42,20 +47,45 @@ export default function CouponsScreen() {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
   const { couponId, setCouponId } = usePreviewSession();
+  const { applied, applyQuote, clearCoupon, previewCode, toTicket } = useCoupon();
+  const { isBuyNow } = useMockCart();
+  const { known } = useCheckoutLines();
+
   const [ready, setReady] = useState(false);
   const [filter, setFilter] = useState<CouponFilter>('available');
   const [collectedIds, setCollectedIds] = useState<string[]>([]);
   const [selected, setSelected] = useState<DemoCoupon | null>(null);
-  const [promoCodeInput, setPromoCodeInput] = useState('');
-  const [promoStatus, setPromoStatus] = useState<string | null>(null);
+  const [codeInput, setCodeInput] = useState('');
+  const [codeStatus, setCodeStatus] = useState<string | null>(null);
+  const [liveCoupons, setLiveCoupons] = useState<LiveCoupon[]>([]);
+  const [liveLoading, setLiveLoading] = useState(!UI_PREVIEW_MODE);
+  const [applying, setApplying] = useState(false);
+
+  const billLines = useMemo(() => reviewCartLines(known).billLines, [known]);
+  const provisional = buildCheckoutBillForMode(billLines, { previewMode: UI_PREVIEW_MODE, discount: 0 });
+  const cartLines = useMemo(() => buildCouponCartLines(billLines), [billLines]);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       if (!UI_PREVIEW_MODE) {
-        if (!cancelled) {
-          setCollectedIds([]);
-          setReady(true);
+        setLiveLoading(true);
+        try {
+          const rows = await listLiveCoupons();
+          if (!cancelled) setLiveCoupons(rows);
+        } catch (error) {
+          if (!cancelled) {
+            setLiveCoupons([]);
+            showToast(
+              'warning',
+              error instanceof Error ? error.message : 'Could not load coupons.',
+            );
+          }
+        } finally {
+          if (!cancelled) {
+            setLiveLoading(false);
+            setReady(true);
+          }
         }
         return;
       }
@@ -63,35 +93,34 @@ export default function CouponsScreen() {
         await activateDeviceCouponCollectionStore();
       }
       const ids = await loadCollectedCouponIds();
-      if (cancelled) {
-        return;
-      }
+      if (cancelled) return;
       setCollectedIds(ids);
       setReady(true);
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [showToast]);
 
   const collectedSet = useMemo(() => new Set(collectedIds), [collectedIds]);
 
+  const liveTickets = useMemo(
+    () => liveCoupons.map((row) => toTicket(row)),
+    [liveCoupons, toTicket],
+  );
+
   const visibleCoupons = useMemo(() => {
     if (!UI_PREVIEW_MODE) {
-      return [];
+      return liveTickets;
     }
     return DEMO_COUPONS.filter((coupon) => {
       const expired = isCouponExpired(coupon);
       const collected = collectedSet.has(coupon.id);
-      if (filter === 'expired') {
-        return expired;
-      }
-      if (filter === 'collected') {
-        return collected && !expired;
-      }
+      if (filter === 'expired') return expired;
+      if (filter === 'collected') return collected && !expired;
       return !expired && !collected;
     });
-  }, [collectedSet, filter]);
+  }, [collectedSet, filter, liveTickets]);
 
   const persistCollected = useCallback(async (next: string[]) => {
     setCollectedIds(next);
@@ -100,9 +129,7 @@ export default function CouponsScreen() {
 
   const handleCollect = useCallback(
     async (coupon: DemoCoupon) => {
-      if (!UI_PREVIEW_MODE) {
-        return;
-      }
+      if (!UI_PREVIEW_MODE) return;
       if (isCouponExpired(coupon)) {
         showToast('warning', 'Expired demo coupons cannot be collected.');
         return;
@@ -111,18 +138,14 @@ export default function CouponsScreen() {
         showToast('info', 'Already collected (demo).');
         return;
       }
-      const next = [...collectedIds, coupon.id];
-      await persistCollected(next);
+      await persistCollected([...collectedIds, coupon.id]);
       showToast('success', `${coupon.title} collected locally — not redeemed on a server.`);
     },
     [collectedIds, collectedSet, persistCollected, showToast],
   );
 
-  const handleApply = useCallback(
+  const handleApplyPreview = useCallback(
     (coupon: DemoCoupon) => {
-      if (!UI_PREVIEW_MODE) {
-        return;
-      }
       if (isCouponExpired(coupon) || !collectedSet.has(coupon.id)) {
         showToast('warning', 'Collect this demo coupon before applying it in preview.');
         return;
@@ -134,33 +157,95 @@ export default function CouponsScreen() {
         next ? `${coupon.title} applied to preview checkout only.` : 'Preview coupon removed.',
       );
       setSelected(null);
-      if (next && router.canGoBack()) {
-        router.back();
+      if (next) {
+        if (router.canGoBack()) router.back();
+        else router.replace('/checkout');
       }
     },
     [collectedSet, couponId, setCouponId, showToast],
   );
 
-  function checkPromoCode() {
-    const clean = promoCodeInput.trim().toUpperCase();
+  const handleApplyLive = useCallback(
+    async (coupon: DemoCoupon) => {
+      if (applying) return;
+      if (billLines.length === 0) {
+        showToast('warning', 'Add items to your cart before applying a coupon.');
+        return;
+      }
+      if (applied?.code === coupon.code) {
+        clearCoupon();
+        showToast('info', 'Coupon removed.');
+        setSelected(null);
+        return;
+      }
+      setApplying(true);
+      setCodeStatus(null);
+      try {
+        const result = await previewCode(coupon.code, provisional.itemTotal, cartLines);
+        if (!result.ok) {
+          setCodeStatus(result.message);
+          showToast('warning', result.message);
+          return;
+        }
+        applyQuote(result.quote);
+        showToast('success', `${result.quote.code} applied · saved ₹${result.quote.discountAmount.toFixed(0)}`);
+        setSelected(null);
+        if (router.canGoBack()) router.back();
+        else router.replace('/checkout');
+      } finally {
+        setApplying(false);
+      }
+    },
+    [
+      applying,
+      applied?.code,
+      applyQuote,
+      billLines.length,
+      cartLines,
+      clearCoupon,
+      previewCode,
+      provisional.itemTotal,
+      showToast,
+    ],
+  );
+
+  async function checkCode() {
+    const clean = codeInput.trim().toUpperCase();
     if (!clean) {
-      setPromoStatus('Enter a promo code to check.');
+      setCodeStatus('Enter a coupon code to check.');
       return;
     }
-    if (!UI_PREVIEW_MODE) {
-      setPromoStatus(
-        `Promo validation API is not published yet. "${clean}" cannot be validated or applied to a live bill.`,
-      );
-      showToast('info', 'Promo validation backend integration is pending.');
+    if (UI_PREVIEW_MODE) {
+      const matched = DEMO_COUPONS.find((entry) => entry.code.toUpperCase() === clean);
+      if (!matched) {
+        setCodeStatus(`No preview coupon matches "${clean}".`);
+        return;
+      }
+      setSelected(matched);
+      setCodeStatus(null);
       return;
     }
-    const matched = DEMO_COUPONS.find((entry) => entry.code.toUpperCase() === clean);
-    if (!matched) {
-      setPromoStatus(`No preview coupon matches "${clean}".`);
+    if (billLines.length === 0) {
+      setCodeStatus('Add items to your cart before validating a coupon.');
       return;
     }
-    setSelected(matched);
-    setPromoStatus(null);
+    setApplying(true);
+    setCodeStatus(null);
+    try {
+      const result = await previewCode(clean, provisional.itemTotal, cartLines);
+      if (!result.ok) {
+        setCodeStatus(result.message);
+        showToast('warning', result.message);
+        return;
+      }
+      applyQuote(result.quote);
+      setCodeStatus(`Applied ${result.quote.code} · save ₹${result.quote.discountAmount.toFixed(0)}`);
+      showToast('success', `${result.quote.code} applied.`);
+      if (router.canGoBack()) router.back();
+      else router.replace('/checkout');
+    } finally {
+      setApplying(false);
+    }
   }
 
   if (!ready) {
@@ -171,10 +256,13 @@ export default function CouponsScreen() {
     );
   }
 
+  const appliedLive = !UI_PREVIEW_MODE && applied != null;
+  const appliedPreview = UI_PREVIEW_MODE && couponId != null;
+
   return (
     <View style={styles.screen} testID="coupons-screen">
       <AppScreenHeader
-        title="Promocode"
+        title="Coupon Code"
         right={
           <View style={styles.headerIcon} accessibilityElementsHidden>
             <AppIcon name="ticket" color={colors.text} size={22} />
@@ -192,84 +280,103 @@ export default function CouponsScreen() {
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}>
         {UI_PREVIEW_MODE ? (
-          <DemoBanner message="Demo / Preview promocodes — collect locally only. Nothing is redeemed on a live bill." />
-        ) : (
-          <BackendStatusBanner
-            title="Promocodes Backend Integration Pending"
-            badgeLabel="Coming Soon"
-            icon="ticket"
-            message="Live coupon listing, promo code validation, and server discount calculation require a backend promotions API. Checkout bills remain exact without unverified discounts."
-          />
-        )}
+          <DemoBanner message="Demo / Preview coupons — collect locally only. Nothing is redeemed on a live bill." />
+        ) : null}
 
         <View style={styles.entryCard}>
-          <Text style={styles.entryTitle}>Have a promo code?</Text>
+          <Text style={styles.entryTitle}>Have a coupon code?</Text>
           <View style={styles.entryRow}>
             <TextInput
-              value={promoCodeInput}
+              value={codeInput}
               onChangeText={(next) => {
-                setPromoCodeInput(next);
-                setPromoStatus(null);
+                setCodeInput(next);
+                setCodeStatus(null);
               }}
-              placeholder="Enter promo code"
+              placeholder="Enter coupon code"
               placeholderTextColor={colors.textSecondary}
               autoCapitalize="characters"
               autoCorrect={false}
               style={styles.entryInput}
-              accessibilityLabel="Enter promo code"
+              accessibilityLabel="Enter coupon code"
             />
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Check promo code"
-              onPress={checkPromoCode}
-              style={({ pressed }) => [styles.entryBtn, pressed && styles.pressed]}
+              accessibilityLabel="Apply coupon code"
+              disabled={applying}
+              onPress={() => {
+                void checkCode();
+              }}
+              style={({ pressed }) => [styles.entryBtn, pressed && styles.pressed, applying && styles.disabled]}
               testID="coupons-check-code">
-              <Text style={styles.entryBtnLabel}>Check</Text>
+              <Text style={styles.entryBtnLabel}>{applying ? '…' : 'Apply'}</Text>
             </Pressable>
           </View>
-          {promoStatus ? (
+          {codeStatus ? (
             <Text style={styles.entryStatus} accessibilityRole="text">
-              {promoStatus}
+              {codeStatus}
+            </Text>
+          ) : null}
+          {!UI_PREVIEW_MODE && billLines.length === 0 ? (
+            <Text style={styles.entryHint}>
+              {isBuyNow
+                ? 'Start Buy Now or add cart items to validate savings against your order.'
+                : 'Add cart items so eligibility and savings can be calculated.'}
             </Text>
           ) : null}
         </View>
 
-        <View style={styles.filters} accessibilityRole="tablist">
-          {FILTERS.map((item) => {
-            const active = filter === item.id;
-            return (
-              <Pressable
-                key={item.id}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                onPress={() => setFilter(item.id)}
-                style={[styles.filterChip, active && styles.filterChipActive]}
-                testID={`coupon-filter-${item.id}`}>
-                <Text style={[styles.filterLabel, active && styles.filterLabelActive]}>{item.label}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        {UI_PREVIEW_MODE ? (
+          <View style={styles.filters} accessibilityRole="tablist">
+            {FILTERS.map((item) => {
+              const active = filter === item.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => setFilter(item.id)}
+                  style={[styles.filterChip, active && styles.filterChipActive]}
+                  testID={`coupon-filter-${item.id}`}>
+                  <Text style={[styles.filterLabel, active && styles.filterLabelActive]}>{item.label}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
 
-        {UI_PREVIEW_MODE && couponId ? (
+        {(appliedLive || appliedPreview) ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Remove preview coupon"
+            accessibilityLabel="Remove coupon"
             onPress={() => {
-              setCouponId(null);
-              showToast('info', 'Preview coupon cleared.');
+              if (UI_PREVIEW_MODE) {
+                setCouponId(null);
+                showToast('info', 'Preview coupon cleared.');
+              } else {
+                clearCoupon();
+                showToast('info', 'Coupon removed.');
+              }
             }}
             style={styles.clearRow}>
-            <Text style={styles.clearLabel}>Clear preview checkout coupon</Text>
+            <Text style={styles.clearLabel}>
+              {UI_PREVIEW_MODE
+                ? 'Clear preview checkout coupon'
+                : `Remove ${applied?.code ?? 'coupon'} (−₹${(applied?.discountAmount ?? 0).toFixed(0)})`}
+            </Text>
           </Pressable>
         ) : null}
 
-        {visibleCoupons.length === 0 ? (
+        {liveLoading ? (
+          <View style={styles.empty}>
+            <ActivityIndicator color={colors.primaryInk} />
+            <Text style={styles.emptyTitle}>Loading coupons</Text>
+          </View>
+        ) : visibleCoupons.length === 0 ? (
           <View style={styles.empty} testID="coupons-empty">
             <AppIcon name="ticket" color={colors.textSecondary} size={36} />
             <Text style={styles.emptyTitle}>
               {!UI_PREVIEW_MODE
-                ? 'No live promocodes available'
+                ? 'No coupons available'
                 : filter === 'collected'
                   ? 'No collected coupons'
                   : filter === 'expired'
@@ -278,7 +385,7 @@ export default function CouponsScreen() {
             </Text>
             <Text style={styles.emptyBody}>
               {!UI_PREVIEW_MODE
-                ? 'Active offers and redeemable promo codes will appear here once the backend promotions service is published.'
+                ? 'Active store coupons will appear here when published by Mayapur Bazar.'
                 : filter === 'collected'
                   ? 'Tap Collect on an available demo offer to save it locally.'
                   : filter === 'expired'
@@ -297,18 +404,29 @@ export default function CouponsScreen() {
           </View>
         ) : (
           visibleCoupons.map((coupon) => {
-            const expired = isCouponExpired(coupon);
+            const expired = UI_PREVIEW_MODE ? isCouponExpired(coupon) : false;
             const collected = collectedSet.has(coupon.id);
+            const isApplied = UI_PREVIEW_MODE
+              ? couponId === coupon.id
+              : applied?.code === coupon.code;
             return (
               <CouponTicketCard
                 key={coupon.id}
                 coupon={coupon}
                 collected={collected}
                 expired={expired}
-                applied={couponId === coupon.id}
+                applied={isApplied}
+                liveMode={!UI_PREVIEW_MODE}
                 onPress={() => setSelected(coupon)}
                 onCollect={() => {
                   void handleCollect(coupon);
+                }}
+                onApply={() => {
+                  if (UI_PREVIEW_MODE) {
+                    handleApplyPreview(coupon);
+                    return;
+                  }
+                  void handleApplyLive(coupon);
                 }}
               />
             );
@@ -319,20 +437,30 @@ export default function CouponsScreen() {
       <CouponDetailsSheet
         coupon={selected}
         collected={selected ? collectedSet.has(selected.id) : false}
-        expired={selected ? isCouponExpired(selected) : false}
-        applied={selected ? couponId === selected.id : false}
+        expired={selected ? (UI_PREVIEW_MODE ? isCouponExpired(selected) : false) : false}
+        applied={
+          selected
+            ? UI_PREVIEW_MODE
+              ? couponId === selected.id
+              : applied?.code === selected.code
+            : false
+        }
+        liveMode={!UI_PREVIEW_MODE}
         onClose={() => setSelected(null)}
         onCollect={() => {
-          if (selected) {
-            void handleCollect(selected);
-          }
+          if (selected) void handleCollect(selected);
         }}
         onApply={() => {
-          if (selected) {
-            handleApply(selected);
+          if (!selected) return;
+          if (UI_PREVIEW_MODE) {
+            handleApplyPreview(selected);
+            return;
           }
+          void handleApplyLive(selected);
         }}
-        onCopied={() => showToast('success', 'Demo coupon code copied.')}
+        onCopied={() =>
+          showToast('success', UI_PREVIEW_MODE ? 'Demo coupon code copied.' : 'Coupon code copied.')
+        }
       />
     </View>
   );
@@ -417,6 +545,12 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     color: colors.primaryInk,
   },
+  entryHint: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.textSecondary,
+  },
   filters: {
     flexDirection: 'row',
     gap: 8,
@@ -489,5 +623,8 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.8,
+  },
+  disabled: {
+    opacity: 0.6,
   },
 });

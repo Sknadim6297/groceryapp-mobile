@@ -19,7 +19,7 @@ export function PaymentMethodSelectCard({ method, selected, onSelect }: PaymentM
       onPress={onSelect}
       style={({ pressed }) => [styles.card, selected && styles.cardOn, pressed && styles.pressed]}>
       <View style={[styles.iconPlate, selected && styles.iconPlateOn]}>
-        <AppIcon name={method.icon} color={selected ? colors.primaryInk : colors.text} size={20} />
+        <AppIcon name={method.icon} color={selected ? colors.primaryInk : colors.text} size={28} />
       </View>
       <View style={styles.copy}>
         <View style={styles.titleRow}>
@@ -57,9 +57,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.softYellow,
   },
   iconPlate: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
+    width: 52,
+    height: 52,
+    borderRadius: 16,
     backgroundColor: colors.white,
     alignItems: 'center',
     justifyContent: 'center',

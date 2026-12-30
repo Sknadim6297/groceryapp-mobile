@@ -2,7 +2,6 @@ import { Redirect, router, useIsFocused } from 'expo-router';
 import { useMemo, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -23,7 +22,7 @@ import { useAuthSession } from '@/context/AuthSessionContext';
 import { useCustomerAccount } from '@/context/CustomerAccountContext';
 import { useCustomerProfile } from '@/context/CustomerProfileContext';
 import { useRememberedCustomer } from '@/context/RememberedCustomerContext';
-import { useKeyboardOverlap } from '@/hooks/useKeyboardOverlap';
+import { KeyboardFormAvoidingView } from '@/components/ui/KeyboardFormAvoidingView';
 import { profileRoutes } from '@/navigation/profileRoutes';
 import { buildCustomerUpdate, updateCustomer } from '@/services/customerAuth';
 import { canUseDevelopmentHome } from '@/services/devOtp';
@@ -85,8 +84,6 @@ export default function EditProfileScreen() {
 
 function EditProfileBody({ mobile, initial }: { mobile: string; initial: CustomerProfileDraft }) {
   const insets = useSafeAreaInsets();
-  const keyboardCover = useKeyboardOverlap();
-  const keyboardOverlap = Platform.OS === 'android' ? keyboardCover : 0;
   const { showToast } = useToast();
   const { session, updateSessionName } = useAuthSession();
   const { account, setAccount } = useCustomerAccount();
@@ -230,11 +227,11 @@ function EditProfileBody({ mobile, initial }: { mobile: string; initial: Custome
   return (
     <View style={styles.screen}>
       <AppScreenHeader title="Profile" onBack={requestBack} fallbackHref={profileRoutes.profile} />
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardFormAvoidingView>
         <ScrollView
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
-          contentContainerStyle={[styles.scroll, { paddingBottom: 24 + keyboardOverlap }]}
+          contentContainerStyle={[styles.scroll, { paddingBottom: 24 }]}
           showsVerticalScrollIndicator={false}>
           <View style={styles.column}>
             <View style={styles.hero}>
@@ -304,7 +301,7 @@ function EditProfileBody({ mobile, initial }: { mobile: string; initial: Custome
           style={[
             styles.footer,
             {
-              paddingBottom: Math.max(insets.bottom, 12) + keyboardOverlap,
+              paddingBottom: Math.max(insets.bottom, 12),
             },
           ]}>
           <Pressable
@@ -322,7 +319,7 @@ function EditProfileBody({ mobile, initial }: { mobile: string; initial: Custome
             {saving ? <ActivityIndicator color={colors.text} /> : <Text style={styles.saveLabel}>Save Changes</Text>}
           </Pressable>
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardFormAvoidingView>
 
       <Modal visible={leaveOpen} transparent animationType="fade" onRequestClose={() => setLeaveOpen(false)}>
         <Pressable style={styles.sheetBackdrop} onPress={() => setLeaveOpen(false)}>

@@ -10,6 +10,8 @@ export const notificationTypes = [
   'order_delivered',
   'coupon',
   'announcement',
+  'support_ticket',
+  'return_request',
 ] as const;
 
 export type NotificationType = (typeof notificationTypes)[number];
@@ -19,6 +21,8 @@ export type NotificationDestination =
   | { kind: 'order'; orderId: string }
   | { kind: 'coupons' }
   | { kind: 'category'; categoryId: string }
+  | { kind: 'support_ticket'; ticketNumber: string }
+  | { kind: 'return'; returnNumber: string }
   | { kind: 'none' };
 
 /**
@@ -33,7 +37,8 @@ export type DemoNotification = {
   placedAtLabel: string;
   /** Seed unread flag before local inbox overrides. */
   unread: boolean;
-  image: ImageSource;
+  /** Optional thumbnail — live inbox rows may omit this. */
+  image?: ImageSource;
   destination: NotificationDestination;
 };
 

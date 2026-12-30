@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -17,12 +17,9 @@ import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
-import {
-  relatedSupportFaqs,
-  supportFaqById,
-  supportFaqDetailsHref,
-  type SupportFaqItem,
-} from '@/data/supportFaq';
+import { supportFaqDetailsHref, type SupportFaqItem } from '@/data/supportFaq';
+import { fetchSupportFaqBySlug } from '@/services/supportApi';
+import { accountRoutes } from '@/navigation/accountRoutes';
 import { profileRoutes } from '@/navigation/profileRoutes';
 import { contentColumnWidth } from '@/utils/contentWidth';
 import { hapticSelection } from '@/utils/haptics';
@@ -40,8 +37,35 @@ export default function SupportFaqDetailsScreen() {
   const reducedMotion = useReducedMotion();
   const params = useLocalSearchParams<{ id?: string | string[] }>();
   const faqId = firstParam(params.id)?.trim() ?? '';
-  const faq = useMemo(() => (faqId ? supportFaqById(faqId) : undefined), [faqId]);
-  const related = useMemo(() => (faq ? relatedSupportFaqs(faq.id, 3) : []), [faq]);
+  const [faq, setFaq] = useState<SupportFaqItem | undefined>(undefined);
+  const [related, setRelated] = useState<SupportFaqItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!faqId) {
+      setFaq(undefined);
+      setRelated([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    void (async () => {
+      const result = await fetchSupportFaqBySlug(undefined, faqId);
+      if (cancelled) return;
+      if (result) {
+        setFaq(result.faq);
+        setRelated(result.related);
+      } else {
+        setFaq(undefined);
+        setRelated([]);
+      }
+      setLoading(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [faqId]);
   const contentWidth = contentColumnWidth(width);
   const [feedbackById, setFeedbackById] = useState<Record<string, FeedbackValue>>({});
   const feedbackBusy = useRef(false);
@@ -83,14 +107,16 @@ export default function SupportFaqDetailsScreen() {
         title="Support Center Details"
         fallbackHref={profileRoutes.help}
         right={
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Support contact"
-            hitSlop={8}
-            onPress={openLiveChat}
-            style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}>
-            <AppIcon name="headset" color={colors.text} size={22} />
-          </Pressable>
+          UI_PREVIEW_MODE ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Support contact"
+              hitSlop={8}
+              onPress={openLiveChat}
+              style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}>
+              <AppIcon name="headset" color={colors.text} size={22} />
+            </Pressable>
+          ) : undefined
         }
       />
 
@@ -108,7 +134,9 @@ export default function SupportFaqDetailsScreen() {
         ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled">
-        {!faq ? (
+        {loading ? (
+          <Text style={styles.loading}>Loading help topic…</Text>
+        ) : !faq ? (
           <EmptyState
             title="Help topic not found"
             body="This FAQ id is missing or no longer available. Go back to Support Center to browse help topics."
@@ -161,16 +189,25 @@ export default function SupportFaqDetailsScreen() {
                 <Text style={styles.paragraph}>{faq.answer}</Text>
               )}
 
-              <AnimatedPressable
-                accessibilityRole="button"
-                accessibilityLabel="Chat with Support"
-                onPress={openLiveChat}
-                style={styles.chatCta}>
-                <AppIcon name="chat" color={colors.text} size={18} />
-                <Text style={styles.chatCtaLabel}>
-                  {UI_PREVIEW_MODE ? 'Chat with Support' : 'Support Chat (Pending)'}
-                </Text>
-              </AnimatedPressable>
+              {UI_PREVIEW_MODE ? (
+                <AnimatedPressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Chat with Support"
+                  onPress={openLiveChat}
+                  style={styles.chatCta}>
+                  <AppIcon name="chat" color={colors.text} size={18} />
+                  <Text style={styles.chatCtaLabel}>Chat with Support</Text>
+                </AnimatedPressable>
+              ) : (
+                <AnimatedPressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Open my support requests"
+                  onPress={() => router.push(accountRoutes.complaints)}
+                  style={styles.chatCta}>
+                  <AppIcon name="headset" color={colors.text} size={18} />
+                  <Text style={styles.chatCtaLabel}>Still need help? My Requests</Text>
+                </AnimatedPressable>
+              )}
             </Animated.View>
 
             {related.length > 0 ? (
@@ -478,6 +515,13 @@ const styles = StyleSheet.create({
     fontFamily: fonts.bold,
     fontSize: 14,
     color: colors.text,
+  },
+  loading: {
+    fontFamily: fonts.medium,
+    fontSize: 14,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    paddingVertical: space.xl,
   },
   pressed: {
     opacity: 0.75,

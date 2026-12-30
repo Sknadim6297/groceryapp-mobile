@@ -10,20 +10,22 @@ import { useFonts } from 'expo-font';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect } from 'react';
 
-import { BrandLogo } from '@/components/ui/BrandLogo';
 import { OfflineBanner } from '@/components/ui/OfflineBanner';
 import { colors, fonts } from '@/constants/theme';
 import { ToastProvider } from '@/components/ui/AppToast';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { AuthFlowProvider } from '@/context/AuthFlowContext';
 import { AuthSessionProvider } from '@/context/AuthSessionContext';
+import { NotificationInboxProvider } from '@/context/NotificationInboxContext';
 import { CatalogProvider } from '@/context/CatalogContext';
+import { CouponProvider } from '@/context/CouponContext';
 import { CustomerAccountProvider } from '@/context/CustomerAccountContext';
 import { CustomerProfileProvider } from '@/context/CustomerProfileContext';
 import { RememberedCustomerProvider } from '@/context/RememberedCustomerContext';
 import { getDevOtpRuntimeSnapshot } from '@/constants/devOtpMode';
 import { rejectDevTestSessionOutsideDevelopment } from '@/services/devOtp';
 import { DeliveryLocationProvider } from '@/context/DeliveryLocationContext';
+import { CartStockSync } from '@/components/cart/CartStockSync';
 import { MockCartProvider } from '@/context/MockCartContext';
 import { PreviewSessionProvider } from '@/context/PreviewSessionContext';
 import { ProfileDraftProvider } from '@/context/ProfileDraftContext';
@@ -73,13 +75,9 @@ export default function RootLayout() {
     }
   }, [loaded, error]);
 
+  // Native splash stays visible until fonts load — avoids a second in-app boot screen.
   if (!loaded && !error) {
-    return (
-      <View style={bootStyles.screen} accessibilityLabel="Loading application">
-        <BrandLogo height={56} />
-        <ActivityIndicator color={colors.primaryInk} style={bootStyles.spinner} />
-      </View>
-    );
+    return null;
   }
 
   return (
@@ -87,6 +85,7 @@ export default function RootLayout() {
       <ToastProvider>
       <AuthFlowProvider>
       <AuthSessionProvider>
+      <NotificationInboxProvider>
       <RememberedCustomerProvider>
       <CustomerAccountProvider>
         <CustomerProfileProvider>
@@ -94,7 +93,9 @@ export default function RootLayout() {
         <SavedAddressesProvider>
         <ProfileDraftProvider>
         <MockCartProvider>
+        <CouponProvider>
         <CatalogProvider>
+        <CartStockSync />
         <WishlistProvider>
         <RecentlyViewedProvider>
         <RecentSearchesProvider>
@@ -145,6 +146,7 @@ export default function RootLayout() {
         <Stack.Screen name="order-confirmed" options={{ headerShown: false, animation: 'slide_from_right' }} />
         <Stack.Screen name="delivery-review" options={{ headerShown: false, animation: 'slide_from_bottom' }} />
         <Stack.Screen name="product-review" options={{ headerShown: false, animation: 'slide_from_bottom' }} />
+        <Stack.Screen name="search" options={{ headerShown: false, animation: 'slide_from_right' }} />
         <Stack.Screen name="coupons" options={{ headerShown: false, animation: 'slide_from_right' }} />
         <Stack.Screen name="buy-again" options={{ headerShown: false, animation: 'slide_from_right' }} />
         <Stack.Screen name="transactions" options={{ headerShown: false, animation: 'slide_from_right' }} />
@@ -170,6 +172,7 @@ export default function RootLayout() {
         </RecentlyViewedProvider>
         </WishlistProvider>
         </CatalogProvider>
+        </CouponProvider>
         </MockCartProvider>
         </ProfileDraftProvider>
         </SavedAddressesProvider>
@@ -177,6 +180,7 @@ export default function RootLayout() {
         </CustomerProfileProvider>
       </CustomerAccountProvider>
       </RememberedCustomerProvider>
+      </NotificationInboxProvider>
       </AuthSessionProvider>
       </AuthFlowProvider>
       </ToastProvider>
@@ -187,15 +191,5 @@ export default function RootLayout() {
 const bootStyles = StyleSheet.create({
   appRoot: {
     flex: 1,
-  },
-  screen: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.cream,
-    gap: 16,
-  },
-  spinner: {
-    marginTop: 8,
   },
 });

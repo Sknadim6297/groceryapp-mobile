@@ -30,7 +30,7 @@ export function OfferRow() {
             <Text style={styles.title}>{offer.title}</Text>
             <Text style={styles.detail}>{offer.detail}</Text>
             {offer.image ? (
-              <CatalogImage source={offer.image} style={styles.image} />
+              <CatalogImage source={offer.image} style={styles.image} contentFit="contain" framed inset={6} />
             ) : (
               <View style={styles.percent}>
                 <AppIcon name="percent" color={colors.success} size={22} />

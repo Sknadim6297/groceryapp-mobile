@@ -22,7 +22,7 @@ import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalog, useEnsureCatalog } from '@/context/CatalogContext';
 import { useMockCart } from '@/context/MockCartContext';
 import { useCustomerOrderHistory } from '@/hooks/useCustomerOrderHistory';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
@@ -30,12 +30,15 @@ import { isProductInStock } from '@/data/resolveWishlistProducts';
 import { profileRoutes } from '@/navigation/profileRoutes';
 import { canUseDevelopmentHome } from '@/services/devOtp';
 import { formatRupee } from '@/utils/cartBill';
+import { requestCartAddOne } from '@/utils/cartQuantityPolicy';
+import { resolveProductStock } from '@/utils/productDetailInfo';
 
 /**
  * Buy Again displays real previously ordered items from CustomerOrderSummary when available,
  * priced against the live catalogue. Never invents past purchases from the catalogue.
  */
 export default function BuyAgainScreen() {
+  useEnsureCatalog();
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
@@ -50,7 +53,7 @@ export default function BuyAgainScreen() {
     refreshing: catalogRefreshing,
     findProduct,
   } = useCatalog();
-  const { add, quantities, totalCount } = useMockCart();
+  const { quantities, totalCount, setQuantity } = useMockCart();
   const { orders: localOrders } = usePreviewSession();
   const { canQueryLive, loadOrders, remoteOrders, loading, refreshing, errorMessage } =
     useCustomerOrderHistory(focused);
@@ -193,7 +196,7 @@ export default function BuyAgainScreen() {
                     style={({ pressed }) => [styles.rowMain, pressed && product && styles.pressed]}>
                     <View style={styles.thumb}>
                       {product ? (
-                        <CatalogImage source={product.image} style={styles.thumbImg} contentFit="cover" />
+                        <CatalogImage source={product.image} style={styles.thumbImg} contentFit="contain" framed inset={3} />
                       ) : (
                         <AppIcon name="bag" color={colors.primaryInk} size={22} />
                       )}
@@ -228,8 +231,17 @@ export default function BuyAgainScreen() {
                       accessibilityLabel={canAdd ? `Add ${product.name} to cart` : `${product.name} out of stock`}
                       disabled={!canAdd}
                       onPress={() => {
-                        add(product.id);
-                        showToast('success', `${product.name} added to cart.`);
+                        const stock = resolveProductStock(product);
+                        requestCartAddOne({
+                          productId: product.id,
+                          stock,
+                          currentQuantity: inCartQty,
+                          setQuantity,
+                          showToast,
+                        });
+                        if (inCartQty < stock.max) {
+                          showToast('success', `${product.name} added to cart.`);
+                        }
                       }}
                       style={({ pressed }) => [
                         styles.addBtn,

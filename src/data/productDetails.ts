@@ -96,6 +96,11 @@ const details: Record<string, ProductDetailCopy> = {
   },
 };
 
+/** Authored description for a local catalogue item, without the generated fallback. */
+export function authoredProductDescription(productId: string): string | null {
+  return Object.prototype.hasOwnProperty.call(details, productId) ? (details[productId]?.about ?? null) : null;
+}
+
 export function productDetailCopy(product: DemoProduct): ProductDetailCopy {
   return (
     details[product.id] ?? {

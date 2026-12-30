@@ -1,6 +1,6 @@
 import { StatusBar } from 'expo-status-bar';
 import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ManualAddressForm } from '@/components/location/ManualAddressForm';
@@ -8,13 +8,11 @@ import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { colors, fonts } from '@/constants/theme';
 import { useDeliveryLocation } from '@/context/DeliveryLocationContext';
 import { useConfirmDeliveryLocation } from '@/hooks/useConfirmDeliveryLocation';
-import { useKeyboardOverlap } from '@/hooks/useKeyboardOverlap';
+import { KeyboardFormAvoidingView } from '@/components/ui/KeyboardFormAvoidingView';
 import type { ManualAddressInput } from '@/types/location';
 
 export default function LocationManualScreen() {
   const insets = useSafeAreaInsets();
-  const keyboardCover = useKeyboardOverlap();
-  const keyboardOverlap = Platform.OS === 'android' ? keyboardCover : 0;
   const { setSelection } = useDeliveryLocation();
   const { confirmLocation, isBusy } = useConfirmDeliveryLocation();
   const [saving, setSaving] = useState(false);
@@ -48,13 +46,10 @@ export default function LocationManualScreen() {
     <View style={styles.screen}>
       <StatusBar style="dark" />
       <AppScreenHeader title="Enter location" fallbackHref="/location" />
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardFormAvoidingView>
         <ScrollView
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={[
-            styles.scroll,
-            { paddingBottom: Math.max(insets.bottom, 16) + 12 + keyboardOverlap },
-          ]}>
+          contentContainerStyle={[styles.scroll, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
           <View style={styles.column}>
             <Text style={styles.subtitle}>
               This address is saved as text only. It does not include map coordinates.
@@ -62,7 +57,7 @@ export default function LocationManualScreen() {
             <ManualAddressForm onSubmit={(value) => void saveAddress(value)} submitLabel={saving ? 'Saving…' : 'Continue'} />
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardFormAvoidingView>
     </View>
   );
 }

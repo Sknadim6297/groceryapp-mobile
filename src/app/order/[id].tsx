@@ -2,6 +2,7 @@ import { Redirect, router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -15,6 +16,7 @@ import { CatalogImage } from '@/components/home/CatalogImage';
 import { OrderCancelModal } from '@/components/orders/OrderCancelModal';
 import { OrderReturnRefundModal } from '@/components/orders/OrderReturnRefundModal';
 import { OrderTimeline } from '@/components/orders/OrderTimeline';
+import { OrderSupportSection } from '@/components/support/OrderSupportSection';
 import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
@@ -22,14 +24,23 @@ import { useToast } from '@/components/ui/AppToast';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions } from '@/context/CatalogContext';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
 import { canCancelOrderStatus } from '@/data/orderCancelReasons';
 import { canReturnOrderStatus } from '@/data/orderReturnReasons';
 import { findPastOrder } from '@/data/pastOrders';
 import { profileRoutes } from '@/navigation/profileRoutes';
 import { canUseDevelopmentHome, isDevOtpEnabled } from '@/services/devOtp';
+import { canEnterTemporaryUi } from '@/services/temporaryUiLogin';
 import { fetchOrderDetails, type RemoteOrderSummary } from '@/services/ordersApi';
+import {
+  createReturnRequest,
+  fetchOrderReturnItems,
+  fetchReturnReasons,
+  stageReturnAttachment,
+  type ReturnReasonOption,
+  type ReturnableLine,
+} from '@/services/returnsApi';
 import type { SimulatedOrder } from '@/types/order';
 import { formatRupee } from '@/utils/cartBill';
 import {
@@ -59,7 +70,7 @@ function AccountOrderDetail() {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
   const { hydrated, session, devSession } = useAuthSession();
-  const { findProduct } = useCatalog();
+  const { findProduct } = useCatalogActions();
   const { findOrder, cancelOrder, requestReturn } = usePreviewSession();
   const { id } = useLocalSearchParams<{ id?: string | string[] }>();
   const orderId = firstParam(id)?.trim() ?? '';
@@ -135,6 +146,16 @@ function AccountOrderDetail() {
     };
   }, [canQueryLive, hydrated, loadOrder]);
 
+  // After checkout `replace` → order details, the stack may have nothing to pop.
+  // Handle hardware back so Expo does not warn about unhandled GO_BACK.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      router.replace('/orders');
+      return true;
+    });
+    return () => sub.remove();
+  }, []);
+
   const order = useMemo<(RemoteOrderSummary | SimulatedOrder) | null>(() => {
     if (remoteOrder && previewOrder) {
       return {
@@ -154,10 +175,33 @@ function AccountOrderDetail() {
   const [cancelling, setCancelling] = useState(false);
   const [returnOpen, setReturnOpen] = useState(false);
   const [returning, setReturning] = useState(false);
+  const [returnLines, setReturnLines] = useState<ReturnableLine[]>([]);
+  const [returnReasons, setReturnReasons] = useState<ReturnReasonOption[]>([]);
+  const [returnEligibleLive, setReturnEligibleLive] = useState(false);
   const canCancel = Boolean(order && canCancelOrderStatus(order.status) && previewOrder && !remoteOrder);
-  const canReturn = Boolean(
+  const canReturnPreview = Boolean(
     order && previewOrder && !remoteOrder && canReturnOrderStatus(order.status, previewOrder.returnRequested),
   );
+  const canReturnLive = Boolean(remoteOrder && order?.status === 'delivered' && returnEligibleLive);
+  const canReturn = canReturnPreview || canReturnLive;
+
+  useEffect(() => {
+    if (!remoteOrder || order?.status !== 'delivered' || UI_PREVIEW_MODE) {
+      setReturnEligibleLive(false);
+      setReturnLines([]);
+      return;
+    }
+    void fetchOrderReturnItems(remoteOrder.id)
+      .then((result) => {
+        setReturnEligibleLive(result.eligibility.eligible);
+        setReturnLines(result.items);
+      })
+      .catch(() => {
+        setReturnEligibleLive(false);
+        setReturnLines([]);
+      });
+    void fetchReturnReasons().then(setReturnReasons).catch(() => setReturnReasons([]));
+  }, [remoteOrder, order?.status]);
 
   if (!hydrated) {
     return null;
@@ -174,7 +218,7 @@ function AccountOrderDetail() {
 
   return (
     <View style={styles.screen}>
-      <AppScreenHeader title="Order details" fallbackHref="/orders" />
+      <AppScreenHeader title="Order details" fallbackHref="/orders" preferFallback />
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom, 28) }]}
         refreshControl={
@@ -231,27 +275,38 @@ function AccountOrderDetail() {
 
             <View style={styles.heroCard}>
               <View style={styles.heroTop}>
-                <View style={[styles.heroIcon, pill ? { backgroundColor: pill.background } : null]}>
-                  <AppIcon name={statusIcon} color={pill?.text ?? colors.primaryInk} size={22} />
+                <View style={[styles.heroIcon, pill ? { backgroundColor: pill.background, borderColor: pill.border } : null]}>
+                  <AppIcon name={statusIcon} color={pill?.text ?? colors.primaryInk} size={28} />
                 </View>
                 <View style={styles.heroCopy}>
-                  <Text style={styles.orderId}>#{order.id}</Text>
-                  <Text style={styles.meta}>Placed on {order.placedAtLabel}</Text>
+                  <Text style={styles.orderIdLabel}>Order ID</Text>
+                  <Text style={styles.orderId} numberOfLines={2} selectable>
+                    #{order.id}
+                  </Text>
+                  <Text style={styles.meta}>
+                    {order.placedAtLabel && order.placedAtLabel !== 'Date unavailable'
+                      ? `Placed on ${order.placedAtLabel}`
+                      : 'Placed date pending from store'}
+                  </Text>
                 </View>
-                {pill ? (
-                  <View style={[styles.statusPill, { backgroundColor: pill.background, borderColor: pill.border }]}>
-                    <Text style={[styles.statusPillLabel, { color: pill.text }]}>
-                      {orderStatusLabel[order.status]}
-                    </Text>
-                  </View>
-                ) : null}
               </View>
+
+              {pill ? (
+                <View style={[styles.statusPill, { backgroundColor: pill.background, borderColor: pill.border }]}>
+                  <View style={[styles.statusDot, { backgroundColor: pill.text }]} />
+                  <Text style={[styles.statusPillLabel, { color: pill.text }]}>
+                    {orderStatusLabel[order.status]}
+                  </Text>
+                </View>
+              ) : null}
 
               {order.statusDetail ? <Text style={styles.statusDetail}>{order.statusDetail}</Text> : null}
 
               {active && order.eta ? (
                 <View style={styles.etaRow}>
-                  <AppIcon name="clock" color={colors.primaryInk} size={16} />
+                  <View style={styles.etaIcon}>
+                    <AppIcon name="clock" color={colors.primaryInk} size={20} />
+                  </View>
                   <Text style={styles.etaText}>
                     Arriving in {order.eta.value} {order.eta.unit}
                   </Text>
@@ -272,7 +327,7 @@ function AccountOrderDetail() {
                         ? formatRupee(order.total)
                         : '—'}
                   </Text>
-                  <Text style={styles.heroStatLabel}>Total</Text>
+                  <Text style={styles.heroStatLabel}>Payable</Text>
                 </View>
               </View>
             </View>
@@ -280,7 +335,7 @@ function AccountOrderDetail() {
             <View style={styles.card}>
               <View style={styles.sectionHead}>
                 <View style={styles.sectionIcon}>
-                  <AppIcon name="basket" color={colors.primaryInk} size={18} />
+                  <AppIcon name="basket" color={colors.primaryInk} size={28} />
                 </View>
                 <View style={styles.sectionCopy}>
                   <Text style={styles.heading}>Items</Text>
@@ -319,7 +374,7 @@ function AccountOrderDetail() {
                     ]}>
                     <View style={styles.thumb}>
                       {product ? (
-                        <CatalogImage source={product.image} style={styles.thumbImage} contentFit="cover" />
+                        <CatalogImage source={product.image} style={styles.thumbImage} contentFit="contain" framed inset={3} />
                       ) : (
                         <Text style={styles.thumbFallback}>{item.name.slice(0, 1).toUpperCase() || '?'}</Text>
                       )}
@@ -344,7 +399,7 @@ function AccountOrderDetail() {
             <View style={styles.card}>
               <View style={styles.sectionHead}>
                 <View style={styles.sectionIcon}>
-                  <AppIcon name="stores" color={colors.primaryInk} size={18} />
+                  <AppIcon name="stores" color={colors.primaryInk} size={28} />
                 </View>
                 <View style={styles.sectionCopy}>
                   <Text style={styles.heading}>Delivery address</Text>
@@ -357,7 +412,7 @@ function AccountOrderDetail() {
             <View style={styles.card}>
               <View style={styles.sectionHead}>
                 <View style={styles.sectionIcon}>
-                  <AppIcon name="card" color={colors.primaryInk} size={18} />
+                  <AppIcon name="card" color={colors.primaryInk} size={28} />
                 </View>
                 <View style={styles.sectionCopy}>
                   <Text style={styles.heading}>Bill details</Text>
@@ -370,24 +425,43 @@ function AccountOrderDetail() {
               </View>
               {remoteFields?.subtotal != null ? (
                 <View style={styles.subRow}>
-                  <Text style={styles.meta}>Subtotal</Text>
-                  <Text style={styles.meta}>{formatRupee(remoteFields.subtotal)}</Text>
+                  <Text style={styles.billLabel}>Subtotal</Text>
+                  <Text style={styles.billValue}>{formatRupee(remoteFields.subtotal)}</Text>
                 </View>
               ) : null}
               {remoteFields?.deliveryCharge != null ? (
                 <View style={styles.subRow}>
-                  <Text style={styles.meta}>Delivery charge</Text>
-                  <Text style={styles.meta}>{formatRupee(remoteFields.deliveryCharge)}</Text>
+                  <Text style={styles.billLabel}>Delivery charge</Text>
+                  <Text style={styles.billValue}>{formatRupee(remoteFields.deliveryCharge)}</Text>
                 </View>
               ) : null}
-              {remoteFields?.discountAmount != null && remoteFields.discountAmount > 0 ? (
-                <View style={styles.subRow}>
-                  <Text style={styles.meta}>Discount</Text>
-                  <Text style={styles.meta}>−{formatRupee(remoteFields.discountAmount)}</Text>
+              {remoteFields?.couponCode ||
+              (remoteFields?.discountAmount != null && remoteFields.discountAmount > 0) ? (
+                <View style={styles.couponBlock}>
+                  <View style={styles.subRow}>
+                    <View style={styles.couponLabelRow}>
+                      <AppIcon name="coupons" color={colors.primaryInk} size={18} />
+                      <Text style={styles.billLabel}>
+                        {remoteFields?.couponCode
+                          ? `Coupon ${remoteFields.couponCode}`
+                          : 'Coupon discount'}
+                      </Text>
+                    </View>
+                    <Text style={styles.savingsValue}>
+                      {remoteFields?.discountAmount != null && remoteFields.discountAmount > 0
+                        ? `−${formatRupee(remoteFields.discountAmount)}`
+                        : '—'}
+                    </Text>
+                  </View>
+                  {remoteFields?.discountAmount != null && remoteFields.discountAmount > 0 ? (
+                    <Text style={styles.savingsNote}>
+                      You saved {formatRupee(remoteFields.discountAmount)} on this order
+                    </Text>
+                  ) : null}
                 </View>
               ) : null}
               <View style={styles.grandTotal}>
-                <Text style={styles.heading}>Order total</Text>
+                <Text style={styles.heading}>Payable total</Text>
                 <Text style={styles.totalValue}>
                   {typeof order.totalAmount === 'number'
                     ? formatRupee(order.totalAmount)
@@ -404,15 +478,19 @@ function AccountOrderDetail() {
             <View style={styles.card}>
               <View style={styles.sectionHead}>
                 <View style={styles.sectionIcon}>
-                  <AppIcon name="truck" color={colors.primaryInk} size={18} />
+                  <AppIcon name="truck" color={colors.primaryInk} size={28} />
                 </View>
                 <View style={styles.sectionCopy}>
-                  <Text style={styles.heading}>Delivery progress</Text>
-                  <Text style={styles.meta}>Live status updates as your order moves</Text>
+                  <Text style={styles.heading}>Delivery tracking</Text>
+                  <Text style={styles.meta}>Follow your order from placed to delivered</Text>
                 </View>
               </View>
               <OrderTimeline steps={buildOrderTimeline(order)} />
             </View>
+
+            {canEnterTemporaryUi(session) ? (
+              <OrderSupportSection orderId={order.id} compact />
+            ) : null}
 
             {order.status !== 'cancelled' && order.status !== 'delivered' ? (
               <Pressable
@@ -420,7 +498,7 @@ function AccountOrderDetail() {
                 accessibilityLabel="Track Order"
                 onPress={() => router.push({ pathname: '/track', params: { id: order.id } })}
                 style={({ pressed }) => [styles.trackButton, pressed && styles.pressed]}>
-                <AppIcon name="truck" color={colors.text} size={18} />
+                <AppIcon name="truck" color={colors.text} size={22} />
                 <Text style={styles.trackLabel}>Track Order</Text>
               </Pressable>
             ) : null}
@@ -462,7 +540,7 @@ function AccountOrderDetail() {
                 onPress={() => setReturnOpen(true)}
                 style={({ pressed }) => [styles.returnOutline, pressed && styles.pressed]}
                 testID="order-return-open">
-                <AppIcon name="returns" color={colors.primaryInk} size={18} />
+                <AppIcon name="returns" color={colors.primaryInk} size={22} />
                 <Text style={styles.returnOutlineLabel}>Return & Refund</Text>
               </Pressable>
             ) : null}
@@ -505,7 +583,9 @@ function AccountOrderDetail() {
         <OrderReturnRefundModal
           visible={returnOpen}
           orderId={order.id}
-          items={order.items}
+          items={canReturnLive ? [] : order.items}
+          returnLines={canReturnLive ? returnLines : undefined}
+          reasons={canReturnLive ? returnReasons : undefined}
           submitting={returning}
           onClose={() => {
             if (!returning) {
@@ -513,6 +593,33 @@ function AccountOrderDetail() {
             }
           }}
           onConfirm={(payload) => {
+            if (canReturnLive && remoteOrder) {
+              void (async () => {
+                setReturning(true);
+                try {
+                  const attachmentIds: number[] = [];
+                  for (const uri of payload.photoUris) {
+                    const uploaded = await stageReturnAttachment(remoteOrder.id, uri);
+                    if (!uploaded.ok) throw new Error(uploaded.message);
+                    attachmentIds.push(uploaded.attachmentId);
+                  }
+                  const detail = await createReturnRequest({
+                    orderId: remoteOrder.id,
+                    lines: payload.lines,
+                    reasonSlugs: payload.reasonSlugs,
+                    attachmentIds,
+                  });
+                  setReturnOpen(false);
+                  showToast('success', `Return ${detail.returnNumber} submitted.`);
+                  router.push('/returns');
+                } catch (error) {
+                  showToast('error', error instanceof Error ? error.message : 'Could not submit return.');
+                } finally {
+                  setReturning(false);
+                }
+              })();
+              return;
+            }
             setReturning(true);
             const ok = requestReturn(order.id, payload);
             setReturning(false);
@@ -537,52 +644,73 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: homeLayout.gutter,
     paddingTop: space.sm,
-    gap: 12,
+    gap: 14,
     maxWidth: homeLayout.maxWidth,
     width: '100%',
     alignSelf: 'center',
   },
   heroCard: {
     backgroundColor: colors.white,
-    borderRadius: radii.md,
-    padding: 14,
-    gap: 12,
+    borderRadius: radii.lg,
+    padding: 16,
+    gap: 14,
     ...shadow.soft,
   },
   heroTop: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
+    alignItems: 'flex-start',
+    gap: 14,
   },
   heroIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+    width: 56,
+    height: 56,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.iconBadge,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   heroCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 4,
+    paddingTop: 2,
+  },
+  orderIdLabel: {
+    fontFamily: fonts.medium,
+    fontSize: 11,
+    lineHeight: 14,
+    color: colors.textSecondary,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
   },
   orderId: {
     fontFamily: fonts.bold,
-    fontSize: 18,
-    lineHeight: 24,
+    fontSize: 16,
+    lineHeight: 22,
     color: colors.text,
+    flexShrink: 1,
   },
   statusPill: {
+    alignSelf: 'flex-start',
     borderRadius: radii.pill,
     borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
   },
   statusPillLabel: {
     fontFamily: fonts.bold,
-    fontSize: 11,
-    lineHeight: 14,
+    fontSize: 12,
+    lineHeight: 15,
   },
   statusDetail: {
     fontFamily: fonts.medium,
@@ -593,16 +721,24 @@ const styles = StyleSheet.create({
   etaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
     backgroundColor: colors.softYellow,
-    borderRadius: 12,
+    borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,
+  },
+  etaIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: colors.white,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   etaText: {
     flex: 1,
     fontFamily: fonts.semibold,
-    fontSize: 13,
+    fontSize: 14,
     lineHeight: 18,
     color: colors.primaryInk,
   },
@@ -611,12 +747,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: colors.softBackground,
     borderRadius: radii.md,
-    paddingVertical: 12,
+    paddingVertical: 14,
   },
   heroStat: {
     flex: 1,
     alignItems: 'center',
-    gap: 2,
+    gap: 3,
   },
   heroStatDivider: {
     width: StyleSheet.hairlineWidth,
@@ -625,8 +761,8 @@ const styles = StyleSheet.create({
   },
   heroStatValue: {
     fontFamily: fonts.bold,
-    fontSize: 16,
-    lineHeight: 20,
+    fontSize: 17,
+    lineHeight: 22,
     color: colors.text,
   },
   heroStatLabel: {
@@ -637,20 +773,20 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: colors.white,
-    borderRadius: radii.md,
-    padding: 14,
-    gap: 10,
+    borderRadius: radii.lg,
+    padding: 16,
+    gap: 12,
     ...shadow.soft,
   },
   sectionHead: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
   },
   sectionIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 52,
+    height: 52,
+    borderRadius: 16,
     backgroundColor: colors.iconBadge,
     alignItems: 'center',
     justifyContent: 'center',
@@ -658,24 +794,24 @@ const styles = StyleSheet.create({
   sectionCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 1,
+    gap: 2,
   },
   heading: {
     fontFamily: fonts.bold,
-    fontSize: 15,
-    lineHeight: 20,
+    fontSize: 16,
+    lineHeight: 21,
     color: colors.text,
   },
   body: {
     fontFamily: fonts.regular,
     fontSize: 14,
-    lineHeight: 20,
+    lineHeight: 21,
     color: colors.text,
   },
   meta: {
     fontFamily: fonts.regular,
     fontSize: 12,
-    lineHeight: 16,
+    lineHeight: 17,
     color: colors.textSecondary,
   },
   note: {
@@ -723,38 +859,40 @@ const styles = StyleSheet.create({
   line: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingVertical: 8,
+    gap: 12,
+    paddingVertical: 10,
   },
   lineBorder: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
   },
   thumb: {
-    width: 52,
-    height: 52,
-    borderRadius: 14,
+    width: 64,
+    height: 64,
+    borderRadius: 16,
     backgroundColor: colors.softYellow,
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
   },
   thumbImage: {
-    width: 52,
-    height: 52,
+    width: 64,
+    height: 64,
   },
   thumbFallback: {
     fontFamily: fonts.bold,
+    fontSize: 18,
     color: colors.primaryInk,
   },
   lineCopy: {
     flex: 1,
     minWidth: 0,
-    gap: 2,
+    gap: 3,
   },
   lineName: {
     fontFamily: fonts.semibold,
     fontSize: 14,
+    lineHeight: 19,
     color: colors.text,
   },
   linePrice: {
@@ -768,29 +906,66 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
+  billLabel: {
+    fontFamily: fonts.medium,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.textSecondary,
+  },
+  billValue: {
+    fontFamily: fonts.semibold,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.text,
+  },
+  couponBlock: {
+    gap: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    backgroundColor: colors.softYellow,
+  },
+  couponLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+  },
+  savingsValue: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    lineHeight: 18,
+    color: '#166534',
+  },
+  savingsNote: {
+    fontFamily: fonts.medium,
+    fontSize: 12,
+    lineHeight: 16,
+    color: '#166534',
+  },
   grandTotal: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 12,
     marginTop: 2,
-    paddingTop: 10,
+    paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.border,
   },
   totalValue: {
     fontFamily: fonts.bold,
-    fontSize: 17,
+    fontSize: 18,
     color: colors.text,
   },
   trackButton: {
-    minHeight: 52,
+    minHeight: 54,
     borderRadius: radii.md,
     backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
-    gap: 8,
+    gap: 10,
     ...shadow.soft,
   },
   trackLabel: {
@@ -808,7 +983,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   secondaryButton: {
-    minHeight: 52,
+    minHeight: 54,
     borderRadius: radii.md,
     borderWidth: 1,
     borderColor: colors.border,
@@ -823,7 +998,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   cancelOutline: {
-    minHeight: 52,
+    minHeight: 54,
     borderRadius: radii.md,
     borderWidth: 1.5,
     borderColor: colors.danger,
@@ -838,7 +1013,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   returnOutline: {
-    minHeight: 52,
+    minHeight: 54,
     borderRadius: radii.md,
     borderWidth: 1,
     borderColor: colors.border,

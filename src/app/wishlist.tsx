@@ -16,7 +16,7 @@ import { productCardWidth, productColumns } from '@/components/home/productLayou
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { colors, fonts, homeLayout, radii } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions } from '@/context/CatalogContext';
 import { useWishlist } from '@/context/WishlistContext';
 import { resolveWishlistEntries, type WishlistEntry } from '@/data/resolveWishlistProducts';
 import { profileRoutes } from '@/navigation/profileRoutes';
@@ -28,7 +28,7 @@ const CARD_GAP = 10;
 export default function WishlistScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const { findProduct } = useCatalog();
+  const { findProduct } = useCatalogActions();
   const { hydrated, ids, count, remove } = useWishlist();
   const columns = productColumns(width, 2, PAGE_PAD, CARD_GAP);
   const cardWidth = productCardWidth(width, columns, PAGE_PAD, CARD_GAP);

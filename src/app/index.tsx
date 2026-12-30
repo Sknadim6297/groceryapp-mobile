@@ -1,4 +1,3 @@
-import { Image } from 'expo-image';
 import * as Linking from 'expo-linking';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -12,14 +11,6 @@ import { useAuthSession } from '@/context/AuthSessionContext';
 import { canUseDevelopmentHome, isDevOtpEnabled } from '@/services/devOtp';
 import { shouldSkipPostRegistrationOtp } from '@/services/mobileVerification';
 import { resolveIncomingAppHref } from '@/utils/incomingAppLink';
-
-const SPLASH_MS = 1100;
-
-const preload = [
-  require('@/assets/images/onboarding/welcome-hero.jpg'),
-  require('@/assets/images/home/produce.jpg'),
-  require('@/assets/images/home/carrots.jpg'),
-];
 
 export default function SplashScreen() {
   const { hydrated, session, devSession } = useAuthSession();
@@ -41,43 +32,40 @@ export default function SplashScreen() {
         motion.stop();
       };
     }
-    const timer = setTimeout(() => {
-      void (async () => {
-        if (routed.current) {
+    void (async () => {
+      if (routed.current) {
+        return;
+      }
+      // Preserve cold-start deep links (groceryapp://, mayapurbazaar://, trusted hosts).
+      try {
+        const initialUrl = await Linking.getInitialURL();
+        const deepHref = resolveIncomingAppHref(initialUrl);
+        if (deepHref) {
+          routed.current = true;
+          router.replace(deepHref);
           return;
         }
-        // Preserve cold-start deep links (groceryapp://, mayapurbazaar://, trusted hosts).
-        try {
-          const initialUrl = await Linking.getInitialURL();
-          const deepHref = resolveIncomingAppHref(initialUrl);
-          if (deepHref) {
-            routed.current = true;
-            router.replace(deepHref);
-            return;
-          }
-        } catch {
-          // Fall through to default auth routing.
-        }
+      } catch {
+        // Fall through to default auth routing.
+      }
 
-        routed.current = true;
-        if (session || canUseDevelopmentHome(devSession)) {
-          router.replace('/home');
-          return;
-        }
-        // OTP-first mid-onboarding: verified unregistered mobile resumes Personal Information.
-        if (
-          (isDevOtpEnabled() && devSession?.destination === 'complete-profile') ||
-          (mobileVerification?.standing === 'unregistered' &&
-            shouldSkipPostRegistrationOtp(mobileVerification, nationalNumber || mobileVerification.mobile))
-        ) {
-          router.replace('/complete-profile');
-          return;
-        }
-        router.replace('/intro');
-      })();
-    }, SPLASH_MS);
+      routed.current = true;
+      if (session || canUseDevelopmentHome(devSession)) {
+        router.replace('/home');
+        return;
+      }
+      // OTP-first mid-onboarding: verified unregistered mobile resumes Personal Information.
+      if (
+        (isDevOtpEnabled() && devSession?.destination === 'complete-profile') ||
+        (mobileVerification?.standing === 'unregistered' &&
+          shouldSkipPostRegistrationOtp(mobileVerification, nationalNumber || mobileVerification.mobile))
+      ) {
+        router.replace('/complete-profile');
+        return;
+      }
+      router.replace('/intro');
+    })();
     return () => {
-      clearTimeout(timer);
       motion.stop();
     };
   }, [devSession, hydrated, mobileVerification, nationalNumber, opacity, scale, session, shift]);
@@ -85,11 +73,6 @@ export default function SplashScreen() {
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
-      <View pointerEvents="none" style={styles.preload}>
-        {preload.map((source) => (
-          <Image key={String(source)} source={source} style={styles.preloadImage} />
-        ))}
-      </View>
       <Animated.View style={{ opacity, transform: [{ scale }, { translateY: shift }] }}>
         <BrandLogo height={120} />
       </Animated.View>
@@ -103,15 +86,5 @@ const styles = StyleSheet.create({
     backgroundColor: colors.cream,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  preload: {
-    position: 'absolute',
-    width: 1,
-    height: 1,
-    opacity: 0,
-  },
-  preloadImage: {
-    width: 1,
-    height: 1,
   },
 });

@@ -1,8 +1,31 @@
+import type { ReactNode } from 'react';
+
 export type MapRegion = {
   latitude: number;
   longitude: number;
   latitudeDelta: number;
   longitudeDelta: number;
+};
+
+export type DeliveryMapProps = {
+  /** Used only on first mount. Later moves must go through animateToRegion. */
+  initialRegion: MapRegion;
+  onRegionChangeComplete: (region: MapRegion, isGesture: boolean | undefined) => void;
+  /** Only enable after foreground location permission is granted. */
+  showsUserLocation?: boolean;
+  /** Fires once when the customer starts moving the map. */
+  onDragStart?: () => void;
+  onAvailabilityChange?: (available: boolean) => void;
+  /** True while the map is still loading, before it is known to be available or not. */
+  onLoadingChange?: (loading: boolean) => void;
+  /** Replaces the default message when the map cannot be shown. */
+  renderFallback?: (fallback: MapFallbackInfo) => ReactNode;
+};
+
+export type MapFallbackInfo = {
+  /** `load` covers network and start-up failures, which a retry may fix. */
+  reason: 'unsupported' | 'load';
+  retry?: () => void;
 };
 
 export type DeliveryMapHandle = {

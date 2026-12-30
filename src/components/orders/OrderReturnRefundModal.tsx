@@ -16,23 +16,44 @@ import { CatalogImage } from '@/components/home/CatalogImage';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { useToast } from '@/components/ui/AppToast';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions } from '@/context/CatalogContext';
 import { ORDER_RETURN_REASONS, type OrderReturnReasonId } from '@/data/orderReturnReasons';
+import type { ReturnReasonOption } from '@/services/returnsApi';
 import type { OrderLine } from '@/types/order';
 
 const MAX_PHOTOS = 4;
 const STEPS = ['Items', 'Reason', 'Photos', 'Review'] as const;
 
 export type ReturnRequestPayload = {
-  reasonIds: OrderReturnReasonId[];
-  itemIds: string[];
+  reasonSlugs: string[];
+  lines: Array<{ orderItemRowId: number; quantity: number }>;
   photoUris: string[];
+  reasonIds?: OrderReturnReasonId[];
+  itemIds?: string[];
+};
+
+type ReturnModalItem = {
+  key: string;
+  productId: string;
+  name: string;
+  unit?: string;
+  orderItemRowId?: number;
+  maxQty: number;
 };
 
 type OrderReturnRefundModalProps = {
   visible: boolean;
   orderId: string;
   items: readonly OrderLine[];
+  returnLines?: Array<{
+    orderItemRowId: number;
+    productId: string;
+    productName: string;
+    qtyReturnable: number;
+    unit?: string | null;
+  }>;
+  reasons?: ReturnReasonOption[];
+  requirePhotos?: boolean;
   submitting?: boolean;
   onClose: () => void;
   onConfirm: (payload: ReturnRequestPayload) => void;
@@ -42,54 +63,106 @@ export function OrderReturnRefundModal({
   visible,
   orderId,
   items,
+  returnLines,
+  reasons,
+  requirePhotos = true,
   submitting = false,
   onClose,
   onConfirm,
 }: OrderReturnRefundModalProps) {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
-  const { findProduct } = useCatalog();
+  const { findProduct } = useCatalogActions();
   const [step, setStep] = useState(0);
-  const [selectedItems, setSelectedItems] = useState<string[]>([]);
-  const [selectedReasons, setSelectedReasons] = useState<OrderReturnReasonId[]>([]);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [qtyByKey, setQtyByKey] = useState<Record<string, number>>({});
+  const [selectedReasonSlugs, setSelectedReasonSlugs] = useState<string[]>([]);
+  const [selectedPreviewReasons, setSelectedPreviewReasons] = useState<OrderReturnReasonId[]>([]);
   const [photoUris, setPhotoUris] = useState<string[]>([]);
   const [picking, setPicking] = useState(false);
 
-  const itemIdsKey = items.map((item) => item.id).join('|');
+  const modalItems = useMemo((): ReturnModalItem[] => {
+    if (returnLines && returnLines.length > 0) {
+      return returnLines
+        .filter((line) => line.qtyReturnable > 0)
+        .map((line) => ({
+          key: String(line.orderItemRowId),
+          productId: line.productId,
+          name: line.productName,
+          unit: line.unit ?? undefined,
+          orderItemRowId: line.orderItemRowId,
+          maxQty: line.qtyReturnable,
+        }));
+    }
+    return items.map((item) => ({
+      key: item.id,
+      productId: item.id,
+      name: item.name,
+      unit: item.unit,
+      maxQty: item.quantity,
+    }));
+  }, [items, returnLines]);
+
+  const reasonOptions = useMemo(() => {
+    if (reasons && reasons.length > 0) {
+      return reasons.map((reason) => ({ slug: reason.slug, label: reason.label, previewId: null as OrderReturnReasonId | null }));
+    }
+    return ORDER_RETURN_REASONS.map((reason) => ({
+      slug: reason.id,
+      label: reason.label,
+      previewId: reason.id,
+    }));
+  }, [reasons]);
+
+  const itemIdsKey = modalItems.map((item) => `${item.key}:${item.maxQty}`).join('|');
   const sessionKey = visible ? `${orderId}:${itemIdsKey}` : '';
   const [activeSession, setActiveSession] = useState(sessionKey);
   if (visible && sessionKey !== activeSession) {
     setActiveSession(sessionKey);
     setStep(0);
-    setSelectedItems(items.map((item) => item.id));
-    setSelectedReasons([]);
+    const defaults: Record<string, number> = {};
+    const keys = modalItems.map((item) => {
+      defaults[item.key] = item.maxQty;
+      return item.key;
+    });
+    setSelectedKeys(keys);
+    setQtyByKey(defaults);
+    setSelectedReasonSlugs([]);
+    setSelectedPreviewReasons([]);
     setPhotoUris([]);
     setPicking(false);
   }
 
   const selectedLines = useMemo(
-    () => items.filter((item) => selectedItems.includes(item.id)),
-    [items, selectedItems],
+    () => modalItems.filter((item) => selectedKeys.includes(item.key)),
+    [modalItems, selectedKeys],
   );
 
   const reasonLabels = useMemo(
-    () =>
-      ORDER_RETURN_REASONS.filter((reason) => selectedReasons.includes(reason.id)).map(
-        (reason) => reason.label,
-      ),
-    [selectedReasons],
+    () => reasonOptions.filter((reason) => selectedReasonSlugs.includes(reason.slug)).map((reason) => reason.label),
+    [reasonOptions, selectedReasonSlugs],
   );
 
-  function toggleItem(id: string) {
-    setSelectedItems((current) =>
-      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+  function toggleItem(key: string) {
+    setSelectedKeys((current) =>
+      current.includes(key) ? current.filter((item) => item !== key) : [...current, key],
     );
   }
 
-  function toggleReason(id: OrderReturnReasonId) {
-    setSelectedReasons((current) =>
-      current.includes(id) ? current.filter((item) => item !== id) : [...current, id],
+  function setLineQty(key: string, next: number, maxQty: number) {
+    const clamped = Math.max(1, Math.min(maxQty, Math.round(next * 1000) / 1000));
+    setQtyByKey((current) => ({ ...current, [key]: clamped }));
+  }
+
+  function toggleReason(slug: string, previewId: OrderReturnReasonId | null) {
+    setSelectedReasonSlugs((current) =>
+      current.includes(slug) ? current.filter((item) => item !== slug) : [...current, slug],
     );
+    if (previewId) {
+      setSelectedPreviewReasons((current) =>
+        current.includes(previewId) ? current.filter((item) => item !== previewId) : [...current, previewId],
+      );
+    }
   }
 
   async function pickFromLibrary() {
@@ -158,15 +231,15 @@ export function OrderReturnRefundModal({
 
   function canContinue(): boolean {
     if (step === 0) {
-      return selectedItems.length > 0;
+      return selectedKeys.length > 0;
     }
     if (step === 1) {
-      return selectedReasons.length > 0;
+      return selectedReasonSlugs.length > 0;
     }
     if (step === 2) {
-      return photoUris.length > 0;
+      return !requirePhotos || photoUris.length > 0;
     }
-    return selectedItems.length > 0 && selectedReasons.length > 0 && photoUris.length > 0 && !submitting;
+    return selectedKeys.length > 0 && selectedReasonSlugs.length > 0 && (!requirePhotos || photoUris.length > 0) && !submitting;
   }
 
   function onPrimary() {
@@ -175,7 +248,7 @@ export function OrderReturnRefundModal({
         showToast('error', 'Select at least one product to return.');
       } else if (step === 1) {
         showToast('error', 'Select at least one return reason.');
-      } else if (step === 2) {
+      } else if (step === 2 && requirePhotos) {
         showToast('error', 'Upload at least one product photo for the refund review.');
       }
       return;
@@ -184,10 +257,18 @@ export function OrderReturnRefundModal({
       setStep((current) => current + 1);
       return;
     }
+    const lines = selectedLines
+      .map((line) => ({
+        orderItemRowId: line.orderItemRowId ?? Number(line.key),
+        quantity: qtyByKey[line.key] ?? line.maxQty,
+      }))
+      .filter((line) => Number.isFinite(line.orderItemRowId) && line.quantity > 0);
     onConfirm({
-      reasonIds: selectedReasons,
-      itemIds: selectedItems,
+      reasonSlugs: selectedReasonSlugs,
+      lines,
       photoUris,
+      reasonIds: selectedPreviewReasons.length > 0 ? selectedPreviewReasons : undefined,
+      itemIds: returnLines ? undefined : selectedLines.map((line) => line.productId),
     });
   }
 
@@ -257,20 +338,22 @@ export function OrderReturnRefundModal({
               <View style={styles.block}>
                 <Text style={styles.prompt}>Which products are you returning?</Text>
                 <Text style={styles.helper}>Select the items that need a refund review.</Text>
-                {items.length === 0 ? (
+                {modalItems.length === 0 ? (
                   <Text style={styles.helper}>No line items were found on this order.</Text>
                 ) : (
                   <View style={styles.itemList}>
-                    {items.map((item) => {
-                      const product = findProduct(item.id);
-                      const checked = selectedItems.includes(item.id);
+                    {modalItems.map((item) => {
+                      const product = findProduct(item.productId);
+                      const checked = selectedKeys.includes(item.key);
+                      const qty = qtyByKey[item.key] ?? item.maxQty;
+                      const partial = item.maxQty > 1;
                       return (
                         <Pressable
-                          key={`${item.id}-${item.name}`}
+                          key={`${item.key}-${item.name}`}
                           accessibilityRole="checkbox"
                           accessibilityState={{ checked }}
                           accessibilityLabel={item.name}
-                          onPress={() => toggleItem(item.id)}
+                          onPress={() => toggleItem(item.key)}
                           style={({ pressed }) => [
                             styles.itemRow,
                             checked && styles.itemRowChecked,
@@ -281,7 +364,9 @@ export function OrderReturnRefundModal({
                               <CatalogImage
                                 source={product.image}
                                 style={styles.itemThumbImage}
-                                contentFit="cover"
+                                contentFit="contain"
+                                framed
+                                inset={3}
                                 label={item.name}
                               />
                             ) : (
@@ -293,9 +378,34 @@ export function OrderReturnRefundModal({
                               {item.name}
                             </Text>
                             <Text style={styles.itemMeta}>
-                              Qty {item.quantity}
-                              {item.unit ? ` · ${item.unit}` : ''}
+                              Up to {item.maxQty}
+                              {item.unit ? ` ${item.unit}` : ''} returnable
                             </Text>
+                            {checked && partial ? (
+                              <View style={styles.qtyRow}>
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel="Decrease return quantity"
+                                  onPress={(event) => {
+                                    event.stopPropagation();
+                                    setLineQty(item.key, qty - 1, item.maxQty);
+                                  }}
+                                  style={styles.qtyBtn}>
+                                  <Text style={styles.qtyBtnLabel}>−</Text>
+                                </Pressable>
+                                <Text style={styles.qtyValue}>{qty}</Text>
+                                <Pressable
+                                  accessibilityRole="button"
+                                  accessibilityLabel="Increase return quantity"
+                                  onPress={(event) => {
+                                    event.stopPropagation();
+                                    setLineQty(item.key, qty + 1, item.maxQty);
+                                  }}
+                                  style={styles.qtyBtn}>
+                                  <Text style={styles.qtyBtnLabel}>+</Text>
+                                </Pressable>
+                              </View>
+                            ) : null}
                           </View>
                           <View style={[styles.checkbox, checked && styles.checkboxChecked]}>
                             {checked ? <AppIcon name="check" size={12} color={colors.text} /> : null}
@@ -313,16 +423,16 @@ export function OrderReturnRefundModal({
                 <Text style={styles.prompt}>Why are you returning these items?</Text>
                 <Text style={styles.helper}>You can select more than one reason.</Text>
                 <View style={styles.list}>
-                  {ORDER_RETURN_REASONS.map((reason, index) => {
-                    const checked = selectedReasons.includes(reason.id);
+                  {reasonOptions.map((reason, index) => {
+                    const checked = selectedReasonSlugs.includes(reason.slug);
                     return (
-                      <View key={reason.id}>
+                      <View key={reason.slug}>
                         {index > 0 ? <View style={styles.rowDivider} /> : null}
                         <Pressable
                           accessibilityRole="checkbox"
                           accessibilityState={{ checked }}
                           accessibilityLabel={reason.label}
-                          onPress={() => toggleReason(reason.id)}
+                          onPress={() => toggleReason(reason.slug, reason.previewId)}
                           style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
                           <View style={[styles.checkbox, checked && styles.checkboxChecked]}>
                             {checked ? <AppIcon name="check" size={12} color={colors.text} /> : null}
@@ -419,7 +529,9 @@ export function OrderReturnRefundModal({
                             <CatalogImage
                               source={product.image}
                               style={styles.summaryThumbImage}
-                              contentFit="cover"
+                              contentFit="contain"
+                              framed
+                              inset={3}
                             />
                           ) : null}
                         </View>
@@ -659,6 +771,34 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 12,
     color: colors.textSecondary,
+  },
+  qtyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 6,
+  },
+  qtyBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: radii.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.white,
+  },
+  qtyBtnLabel: {
+    fontFamily: fonts.semibold,
+    fontSize: 16,
+    color: colors.text,
+  },
+  qtyValue: {
+    fontFamily: fonts.semibold,
+    fontSize: 14,
+    minWidth: 24,
+    textAlign: 'center',
+    color: colors.text,
   },
   list: {
     borderRadius: radii.md,

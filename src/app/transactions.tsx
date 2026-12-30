@@ -1,6 +1,7 @@
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
   Modal,
   Pressable,
@@ -14,7 +15,6 @@ import { DemoBanner } from '@/components/preview/DemoBanner';
 import { TransactionCard } from '@/components/transactions/TransactionCard';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
-import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii } from '@/constants/theme';
 import {
@@ -22,6 +22,7 @@ import {
   filterDemoTransactions,
   formatTransactionAmount,
 } from '@/data/demoTransactions';
+import { fetchCustomerTransactions } from '@/services/transactionsApi';
 import type { DemoTransaction, TransactionsFilterId } from '@/types/transactions';
 
 const FILTERS: { id: TransactionsFilterId; label: string }[] = [
@@ -34,10 +35,43 @@ export default function TransactionsScreen() {
   const insets = useSafeAreaInsets();
   const [filter, setFilter] = useState<TransactionsFilterId>('all');
   const [selected, setSelected] = useState<DemoTransaction | null>(null);
+  const [loading, setLoading] = useState(!UI_PREVIEW_MODE);
+  const [error, setError] = useState<string | null>(null);
+  const [remote, setRemote] = useState<DemoTransaction[]>([]);
+
+  useEffect(() => {
+    if (UI_PREVIEW_MODE) {
+      return;
+    }
+    let active = true;
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    void fetchCustomerTransactions(filter, { signal: controller.signal }).then((result) => {
+      if (!active || controller.signal.aborted) {
+        return;
+      }
+      if (result.kind === 'ready') {
+        setRemote(result.transactions);
+        setError(null);
+      } else if (result.kind === 'empty') {
+        setRemote([]);
+        setError(null);
+      } else {
+        setRemote([]);
+        setError(result.message);
+      }
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [filter]);
 
   const visible = useMemo(
-    () => (UI_PREVIEW_MODE ? filterDemoTransactions(DEMO_TRANSACTIONS, filter) : []),
-    [filter],
+    () => (UI_PREVIEW_MODE ? filterDemoTransactions(DEMO_TRANSACTIONS, filter) : remote),
+    [filter, remote],
   );
 
   return (
@@ -56,17 +90,10 @@ export default function TransactionsScreen() {
           <View style={styles.headerBlock}>
             {UI_PREVIEW_MODE ? (
               <DemoBanner message="Demo ledger only — no banks, wallets, or live refunds are involved." />
-            ) : (
-              <BackendStatusBanner
-                title="Transactions Ledger Pending"
-                badgeLabel="Coming Soon"
-                icon="history"
-                message="A dedicated payment & refund ledger API is not published yet. Verified order records appear in My Orders."
-              />
-            )}
+            ) : null}
             <View style={styles.filters}>
               {FILTERS.map((entry) => {
-                const active = entry.id === filter;
+                const active = filter === entry.id;
                 return (
                   <Pressable
                     key={entry.id}
@@ -80,37 +107,49 @@ export default function TransactionsScreen() {
                 );
               })}
             </View>
+            {!UI_PREVIEW_MODE && error ? (
+              <Text style={styles.errorText} testID="transactions-error">
+                {error}
+              </Text>
+            ) : null}
           </View>
         }
         ListEmptyComponent={
-          <View style={styles.empty} testID="transactions-empty">
-            <View style={styles.emptyIcon}>
-              <AppIcon name="history" color={colors.primaryInk} size={28} />
+          loading ? (
+            <View style={styles.empty} testID="transactions-loading">
+              <ActivityIndicator color={colors.primaryInk} />
+              <Text style={styles.emptyBody}>Loading transactions…</Text>
             </View>
-            <Text style={styles.emptyTitle}>No transactions yet</Text>
-            <Text style={styles.emptyBody}>
-              {!UI_PREVIEW_MODE
-                ? filter === 'refunds'
-                  ? 'No refund records available. Refund ledger API integration is pending.'
-                  : filter === 'payments'
-                    ? 'No ledger payment entries to display. Check My Orders for verified order history.'
-                    : 'Payment and refund entries will appear here once the transactions ledger API is live.'
-                : filter === 'refunds'
-                  ? 'No demo refunds in this filter.'
-                  : filter === 'payments'
-                    ? 'No demo payments in this filter.'
-                    : 'Demo payments and refunds will appear here.'}
-            </Text>
-            {!UI_PREVIEW_MODE ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="View My Orders"
-                onPress={() => router.push('/orders')}
-                style={({ pressed }) => [styles.ordersBtn, pressed && styles.pressed]}>
-                <Text style={styles.ordersBtnLabel}>View My Orders</Text>
-              </Pressable>
-            ) : null}
-          </View>
+          ) : (
+            <View style={styles.empty} testID="transactions-empty">
+              <View style={styles.emptyIcon}>
+                <AppIcon name="history" color={colors.primaryInk} size={28} />
+              </View>
+              <Text style={styles.emptyTitle}>No transactions yet</Text>
+              <Text style={styles.emptyBody}>
+                {!UI_PREVIEW_MODE
+                  ? filter === 'refunds'
+                    ? 'No refund records for this account yet.'
+                    : filter === 'payments'
+                      ? 'No payment records yet. Place an order to see it here.'
+                      : 'Payment entries from your authenticated orders will appear here.'
+                  : filter === 'refunds'
+                    ? 'No demo refunds in this filter.'
+                    : filter === 'payments'
+                      ? 'No demo payments in this filter.'
+                      : 'Demo payments and refunds will appear here.'}
+              </Text>
+              {!UI_PREVIEW_MODE ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="View My Orders"
+                  onPress={() => router.push('/orders')}
+                  style={({ pressed }) => [styles.ordersBtn, pressed && styles.pressed]}>
+                  <Text style={styles.ordersBtnLabel}>View My Orders</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          )
         }
         ItemSeparatorComponent={() => <View style={styles.gap} />}
         renderItem={({ item }) => (
@@ -128,15 +167,30 @@ export default function TransactionsScreen() {
             {selected ? (
               <>
                 <Text style={styles.sheetTitle}>Transaction details</Text>
-                <Text style={styles.demoPill}>Demo record</Text>
+                {UI_PREVIEW_MODE ? <Text style={styles.demoPill}>Demo record</Text> : null}
                 <DetailRow label="Transaction ID" value={selected.id} />
-                {selected.orderId ? <DetailRow label="Demo Order ID" value={selected.orderId} /> : null}
+                {selected.orderId ? <DetailRow label="Order ID" value={selected.orderId} /> : null}
+                {selected.returnNumber ? <DetailRow label="Return" value={selected.returnNumber} /> : null}
+                {selected.refundNumber ? <DetailRow label="Refund" value={selected.refundNumber} /> : null}
                 <DetailRow label="Payment method" value={selected.title} />
                 <DetailRow label="Amount" value={formatTransactionAmount(selected)} />
                 <DetailRow label="Date / time" value={selected.placedAtLabel} />
                 <DetailRow label="Status" value={selected.status} />
                 <DetailRow label="Type" value={selected.kind} />
                 <Text style={styles.note}>{selected.note}</Text>
+                {!UI_PREVIEW_MODE && selected.returnNumber ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="View return details"
+                    onPress={() => {
+                      const returnNumber = selected.returnNumber;
+                      setSelected(null);
+                      router.push({ pathname: '/returns', params: { openReturn: returnNumber } });
+                    }}
+                    style={({ pressed }) => [styles.ordersBtn, pressed && styles.pressed]}>
+                    <Text style={styles.ordersBtnLabel}>View return details</Text>
+                  </Pressable>
+                ) : null}
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Close"
@@ -212,6 +266,11 @@ const styles = StyleSheet.create({
     fontFamily: fonts.semibold,
     color: colors.text,
   },
+  errorText: {
+    fontFamily: fonts.regular,
+    fontSize: 13,
+    color: colors.danger,
+  },
   gap: {
     height: 10,
   },
@@ -247,61 +306,62 @@ const styles = StyleSheet.create({
     marginTop: 6,
     minHeight: 44,
     paddingHorizontal: 20,
-    borderRadius: radii.pill,
+    borderRadius: 12,
     backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },
   ordersBtnLabel: {
-    fontFamily: fonts.bold,
+    fontFamily: fonts.semibold,
     fontSize: 14,
     color: colors.text,
   },
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    backgroundColor: 'rgba(15,23,42,0.45)',
     justifyContent: 'flex-end',
   },
   sheet: {
     backgroundColor: colors.white,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    gap: 8,
+    borderTopLeftRadius: radii.xl,
+    borderTopRightRadius: radii.xl,
+    paddingHorizontal: 20,
+    paddingTop: 18,
+    gap: 10,
   },
   sheetTitle: {
     fontFamily: fonts.bold,
-    fontSize: 17,
+    fontSize: 18,
     color: colors.text,
   },
   demoPill: {
     alignSelf: 'flex-start',
-    fontFamily: fonts.semibold,
+    fontFamily: fonts.medium,
     fontSize: 11,
     color: colors.primaryInk,
     backgroundColor: colors.softYellow,
-    overflow: 'hidden',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
     borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    marginBottom: 4,
   },
   detailRow: {
-    gap: 2,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 12,
   },
   detailLabel: {
     fontFamily: fonts.medium,
-    fontSize: 12,
+    fontSize: 13,
     color: colors.textSecondary,
   },
   detailValue: {
+    flex: 1,
+    textAlign: 'right',
     fontFamily: fonts.semibold,
-    fontSize: 15,
+    fontSize: 13,
     color: colors.text,
   },
   note: {
-    marginTop: 4,
     fontFamily: fonts.regular,
     fontSize: 13,
     lineHeight: 18,
@@ -309,18 +369,20 @@ const styles = StyleSheet.create({
   },
   closeButton: {
     marginTop: 8,
-    minHeight: 48,
-    borderRadius: 28,
-    backgroundColor: colors.primary,
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: colors.softYellow,
     alignItems: 'center',
     justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: colors.primaryDark,
   },
   closeLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 15,
-    color: colors.text,
+    fontFamily: fonts.semibold,
+    fontSize: 14,
+    color: colors.primaryInk,
   },
   pressed: {
-    opacity: 0.82,
+    opacity: 0.88,
   },
 });

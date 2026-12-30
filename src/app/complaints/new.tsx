@@ -1,8 +1,7 @@
-import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -13,192 +12,315 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { DemoBanner } from '@/components/preview/DemoBanner';
+import { SupportOrderPicker } from '@/components/support/SupportOrderPicker';
+import { SupportOrderSummaryCard } from '@/components/support/SupportOrderSummaryCard';
+import { SupportStatusBadge } from '@/components/support/SupportStatusBadge';
+import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
+import { EmptyState } from '@/components/ui/EmptyState';
 import { useToast } from '@/components/ui/AppToast';
-import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
-import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, space } from '@/constants/theme';
-import { usePreviewSession } from '@/context/PreviewSessionContext';
-import { useKeyboardOverlap } from '@/hooks/useKeyboardOverlap';
+import { useAuthSession } from '@/context/AuthSessionContext';
+import { canEnterTemporaryUi } from '@/services/temporaryUiLogin';
+import { useCustomerProfile } from '@/context/CustomerProfileContext';
+import { KeyboardFormAvoidingView } from '@/components/ui/KeyboardFormAvoidingView';
 import { accountRoutes, complaintDetailsHref } from '@/navigation/accountRoutes';
-import { activateDeviceComplaintStore, createComplaint } from '@/services/complaintStore';
 import {
-  COMPLAINT_CATEGORY_LABELS,
-  complaintCategories,
-  type ComplaintCategory,
-} from '@/types/complaints';
+  createSupportTicket,
+  fetchSupportIssueCategories,
+  fetchSupportTicketsForOrder,
+} from '@/services/supportTicketsApi';
+import type { SupportIssueCategory, SupportOrderPickerItem, SupportOrderSummary } from '@/types/supportTicket';
+
+function firstParam(value: string | string[] | undefined): string {
+  return (Array.isArray(value) ? value[0] : value)?.trim() ?? '';
+}
+
+function pickerToSummary(order: SupportOrderPickerItem): SupportOrderSummary {
+  return {
+    orderId: order.orderId,
+    orderStatus: order.orderStatus,
+    paymentStatus: order.paymentStatus,
+    totalAmount: String(order.totalAmount),
+    createdDate: order.createdDate,
+  };
+}
 
 export default function NewComplaintScreen() {
+  const params = useLocalSearchParams<{
+    orderId?: string | string[];
+    returnNumber?: string | string[];
+    category?: string | string[];
+    subject?: string | string[];
+  }>();
+  const lockedOrderId = firstParam(params.orderId);
+  const lockedReturnNumber = firstParam(params.returnNumber);
+
   const insets = useSafeAreaInsets();
-  const keyboardCover = useKeyboardOverlap();
-  const keyboardOverlap = Platform.OS === 'android' ? keyboardCover : 0;
   const { showToast } = useToast();
-  const { orders } = usePreviewSession();
-  const [category, setCategory] = useState<ComplaintCategory>('order');
-  const [subject, setSubject] = useState('');
+  const { session } = useAuthSession();
+  const signedIn = canEnterTemporaryUi(session);
+
+  const [categories, setCategories] = useState<SupportIssueCategory[]>([]);
+  const [loadingMeta, setLoadingMeta] = useState(true);
+  const [category, setCategory] = useState('');
+  const [subject, setSubject] = useState(() => firstParam(params.subject));
   const [description, setDescription] = useState('');
-  const [orderId, setOrderId] = useState<string | undefined>();
+  const [orderId, setOrderId] = useState<string | undefined>(lockedOrderId || undefined);
+  const [orderSummary, setOrderSummary] = useState<SupportOrderSummary | null>(null);
+  const [orderTicketsLoading, setOrderTicketsLoading] = useState(Boolean(lockedOrderId));
+  const [activeTicketNumber, setActiveTicketNumber] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const orderOptions = useMemo(() => (UI_PREVIEW_MODE ? orders.slice(0, 8) : []), [orders]);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const cats = await fetchSupportIssueCategories();
+      if (cancelled) return;
+      setCategories(cats);
+      const preferred = firstParam(params.category) || (lockedReturnNumber ? 'return_refund' : '');
+      if (preferred && cats.some((item) => item.id === preferred)) {
+        setCategory(preferred);
+      } else if (cats[0]) {
+        setCategory(cats[0].id);
+      }
+      setLoadingMeta(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [params.category]);
+
+  useEffect(() => {
+    if (!signedIn || !orderId) {
+      setOrderSummary(null);
+      setActiveTicketNumber(null);
+      setOrderTicketsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      setOrderTicketsLoading(true);
+      const result = await fetchSupportTicketsForOrder(orderId);
+      if (cancelled) return;
+      setOrderTicketsLoading(false);
+      if (result.ok) {
+        setActiveTicketNumber(result.activeTicketNumber);
+        if (result.order) setOrderSummary(result.order);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [orderId, signedIn]);
+
+  const selectedCategory = useMemo(
+    () => categories.find((item) => item.id === category),
+    [categories, category],
+  );
+  const requiresOrder = selectedCategory?.requiresOrder === true;
+  const orderLocked = Boolean(lockedOrderId);
+
   const canSubmit =
-    UI_PREVIEW_MODE &&
+    signedIn &&
+    category.length > 0 &&
     subject.trim().length >= 3 &&
     description.trim().length >= 8 &&
-    !submitting;
+    !submitting &&
+    !activeTicketNumber &&
+    (!requiresOrder || Boolean(orderId));
 
   async function submit() {
-    if (!UI_PREVIEW_MODE) {
-      showToast('info', 'Complaint ticketing API is pending backend integration.');
+    if (!signedIn) {
+      showToast('info', 'Sign in to raise a support request.');
       return;
     }
-    if (!canSubmit) {
+    if (activeTicketNumber) {
+      showToast('info', 'You already have an open request for this order.');
+      router.push(complaintDetailsHref(activeTicketNumber));
       return;
     }
+    if (!canSubmit) return;
     setSubmitting(true);
     setError(null);
-    if (Platform.OS !== 'web') {
-      await activateDeviceComplaintStore();
-    }
-    const created = await createComplaint({
+    const result = await createSupportTicket({
       category,
-      subject,
-      description,
+      subject: subject.trim(),
+      description: description.trim(),
       orderId,
+      returnNumber: lockedReturnNumber || undefined,
     });
     setSubmitting(false);
-    if (!created) {
-      setError('Could not save this complaint on the device. Check the fields and try again.');
-      showToast('error', 'Complaint was not saved.');
+    if (!result.ok) {
+      const message =
+        result.errorCode === 'DUPLICATE_ORDER_TICKET'
+          ? 'You already have an open request for this order. Check My Requests.'
+          : result.errorCode === 'DUPLICATE_TICKET'
+            ? 'A similar request was submitted recently. Check My Requests.'
+            : result.message;
+      setError(message);
+      showToast('error', message);
       return;
     }
-    showToast('success', 'Complaint saved locally with a device reference ID.');
-    router.replace(complaintDetailsHref(created.id));
+    showToast('success', `Request ${result.ticket.ticketNumber} created.`);
+    router.replace(complaintDetailsHref(result.ticket.ticketNumber));
   }
 
   return (
     <View style={styles.screen} testID="complaint-new-screen">
-      <AppScreenHeader title="Raise a Complaint" fallbackHref={accountRoutes.complaints} />
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <AppScreenHeader title="New support request" fallbackHref={accountRoutes.complaints} />
+      <KeyboardFormAvoidingView>
         <ScrollView
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[
             styles.content,
-            { paddingBottom: 24 + keyboardOverlap + Math.max(insets.bottom, 12) },
+            {
+              paddingBottom: 24 + Math.max(insets.bottom, 12),
+              maxWidth: homeLayout.maxWidth,
+              alignSelf: 'center',
+              width: '100%',
+            },
           ]}
           showsVerticalScrollIndicator={false}>
-          {UI_PREVIEW_MODE ? (
-            <DemoBanner message="Local demo ticket only — this does not open a live support case." />
-          ) : (
-            <BackendStatusBanner
-              title="Complaint Submission Pending"
-              badgeLabel="Coming Soon"
-              icon="chat"
-              message="A live support ticketing API is not published yet. Live submission is disabled so no fake ticket confirmation is ever generated."
+          {!signedIn ? (
+            <EmptyState
+              title="Sign in required"
+              body="Sign in with your registered mobile number to open a support request."
             />
-          )}
-
-          <Text style={styles.label}>Category</Text>
-          <View style={styles.chips}>
-            {complaintCategories.map((id) => {
-              const active = category === id;
-              return (
-                <Pressable
-                  key={id}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  onPress={() => setCategory(id)}
-                  style={[styles.chip, active && styles.chipOn]}>
-                  <Text style={[styles.chipLabel, active && styles.chipLabelOn]}>
-                    {COMPLAINT_CATEGORY_LABELS[id]}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          {orderOptions.length > 0 ? (
+          ) : loadingMeta ? (
+            <View style={styles.loading}>
+              <ActivityIndicator color={colors.primaryInk} />
+            </View>
+          ) : categories.length === 0 ? (
+            <EmptyState
+              title="Categories unavailable"
+              body="Support issue categories are not configured yet. Try again later or use Help Center FAQs."
+            />
+          ) : (
             <>
-              <Text style={styles.label}>Related order (optional)</Text>
+              <Text style={styles.label}>What do you need help with?</Text>
               <View style={styles.chips}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: !orderId }}
-                  onPress={() => setOrderId(undefined)}
-                  style={[styles.chip, !orderId && styles.chipOn]}>
-                  <Text style={[styles.chipLabel, !orderId && styles.chipLabelOn]}>None</Text>
-                </Pressable>
-                {orderOptions.map((order) => {
-                  const active = orderId === order.id;
+                {categories.map((item) => {
+                  const active = category === item.id;
                   return (
                     <Pressable
-                      key={order.id}
+                      key={item.id}
                       accessibilityRole="button"
                       accessibilityState={{ selected: active }}
-                      onPress={() => setOrderId(order.id)}
+                      onPress={() => setCategory(item.id)}
                       style={[styles.chip, active && styles.chipOn]}>
-                      <Text style={[styles.chipLabel, active && styles.chipLabelOn]}>#{order.id}</Text>
+                      <Text style={[styles.chipLabel, active && styles.chipLabelOn]}>{item.title}</Text>
                     </Pressable>
                   );
                 })}
               </View>
-            </>
-          ) : null}
 
-          <Text style={styles.label}>Subject</Text>
-          <TextInput
-            value={subject}
-            onChangeText={setSubject}
-            placeholder="Short summary"
-            placeholderTextColor={colors.textSecondary}
-            style={styles.input}
-            accessibilityLabel="Complaint subject"
-          />
-
-          <Text style={styles.label}>Description</Text>
-          <TextInput
-            value={description}
-            onChangeText={setDescription}
-            placeholder="Tell us what happened (at least 8 characters)"
-            placeholderTextColor={colors.textSecondary}
-            style={[styles.input, styles.textarea]}
-            multiline
-            textAlignVertical="top"
-            accessibilityLabel="Complaint description"
-          />
-
-          {error ? (
-            <Text accessibilityRole="alert" style={styles.error}>
-              {error}
-            </Text>
-          ) : null}
-        </ScrollView>
-
-        <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) + keyboardOverlap }]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={UI_PREVIEW_MODE ? 'Submit complaint' : 'Submit unavailable — backend integration pending'}
-            accessibilityState={{ disabled: !canSubmit, busy: submitting }}
-            disabled={!canSubmit}
-            onPress={() => void submit()}
-            style={({ pressed }) => [
-              styles.submit,
-              !canSubmit && styles.submitDisabled,
-              pressed && canSubmit && styles.pressed,
-            ]}
-            testID="complaint-submit">
-            {submitting ? (
-              <ActivityIndicator color={colors.text} />
-            ) : (
-              <Text style={styles.submitLabel}>
-                {UI_PREVIEW_MODE ? 'Submit Complaint' : 'Submit Unavailable (Backend Pending)'}
+              <Text style={styles.label}>
+                Related order{requiresOrder ? '' : ' (optional)'}
+                {requiresOrder ? <Text style={styles.required}> *</Text> : null}
               </Text>
-            )}
-          </Pressable>
-        </View>
-      </KeyboardAvoidingView>
+              {orderSummary ? <SupportOrderSummaryCard order={orderSummary} compact /> : null}
+              {orderTicketsLoading ? (
+                <ActivityIndicator color={colors.primaryInk} style={styles.inlineSpinner} />
+              ) : null}
+              {activeTicketNumber ? (
+                <View style={styles.warnBox}>
+                  <Text style={styles.warnTitle}>Open request for this order</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => router.push(complaintDetailsHref(activeTicketNumber))}
+                    style={({ pressed }) => [styles.warnLink, pressed && styles.pressed]}>
+                    <Text style={styles.warnLinkLabel}>{activeTicketNumber}</Text>
+                    <SupportStatusBadge status="open" />
+                  </Pressable>
+                  <Text style={styles.warnHint}>Finish or wait for resolution before opening another complaint.</Text>
+                </View>
+              ) : orderLocked ? (
+                <Text style={styles.hint}>Order linked from your order screen.</Text>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={orderId ? 'Change selected order' : 'Select an order'}
+                  onPress={() => setPickerOpen(true)}
+                  style={({ pressed }) => [styles.orderPickBtn, pressed && styles.pressed]}>
+                  <AppIcon name="bag" color={colors.primaryInk} size={18} />
+                  <Text style={styles.orderPickLabel}>
+                    {orderId ? `Order ${orderId}` : requiresOrder ? 'Select order' : 'Link an order (optional)'}
+                  </Text>
+                  <AppIcon name="chevron" color={colors.primaryInk} size={16} />
+                </Pressable>
+              )}
+              {!orderLocked && orderId ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setOrderId(undefined);
+                    setOrderSummary(null);
+                  }}
+                  style={({ pressed }) => [styles.clearOrder, pressed && styles.pressed]}>
+                  <Text style={styles.clearOrderLabel}>Remove order link</Text>
+                </Pressable>
+              ) : null}
+
+              <Text style={styles.label}>Subject</Text>
+              <TextInput
+                value={subject}
+                onChangeText={setSubject}
+                placeholder="Short summary of the issue"
+                placeholderTextColor={colors.textSecondary}
+                style={styles.input}
+                maxLength={200}
+              />
+
+              <Text style={styles.label}>Details</Text>
+              <TextInput
+                value={description}
+                onChangeText={setDescription}
+                placeholder="Describe what happened so we can help"
+                placeholderTextColor={colors.textSecondary}
+                style={[styles.input, styles.textarea]}
+                multiline
+                textAlignVertical="top"
+                maxLength={4000}
+              />
+
+              {error ? <Text style={styles.error}>{error}</Text> : null}
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Submit support request"
+                accessibilityState={{ disabled: !canSubmit }}
+                disabled={!canSubmit}
+                onPress={() => void submit()}
+                style={({ pressed }) => [
+                  styles.submit,
+                  !canSubmit && styles.submitDisabled,
+                  pressed && canSubmit && styles.pressed,
+                ]}
+                testID="complaint-submit">
+                {submitting ? (
+                  <ActivityIndicator color={colors.text} />
+                ) : (
+                  <Text style={styles.submitLabel}>Submit request</Text>
+                )}
+              </Pressable>
+              <Text style={styles.hint}>Category: {selectedCategory?.title ?? category}</Text>
+            </>
+          )}
+        </ScrollView>
+      </KeyboardFormAvoidingView>
+
+      <SupportOrderPicker
+        visible={pickerOpen}
+        selectedOrderId={orderId}
+        onClose={() => setPickerOpen(false)}
+        onSelect={(row) => {
+          setOrderId(row.orderId);
+          setOrderSummary(pickerToSummary(row));
+        }}
+      />
     </View>
   );
 }
@@ -208,18 +330,26 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.warmBackground,
   },
-  flex: { flex: 1 },
+  flex: {
+    flex: 1,
+  },
   content: {
-    padding: homeLayout.gutter,
-    gap: space.md,
-    maxWidth: homeLayout.maxWidth,
-    width: '100%',
-    alignSelf: 'center',
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    gap: space.sm,
+  },
+  loading: {
+    paddingVertical: 40,
+    alignItems: 'center',
   },
   label: {
     fontFamily: fonts.semibold,
-    fontSize: 13,
+    fontSize: 14,
     color: colors.text,
+    marginTop: 8,
+  },
+  required: {
+    color: colors.danger,
   },
   chips: {
     flexDirection: 'row',
@@ -227,18 +357,16 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   chip: {
-    minHeight: 36,
-    paddingHorizontal: 12,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radii.pill,
+    borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
   },
   chipOn: {
-    backgroundColor: colors.primary,
     borderColor: colors.primaryDark,
+    backgroundColor: colors.softYellow,
   },
   chipLabel: {
     fontFamily: fonts.medium,
@@ -246,55 +374,108 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   chipLabelOn: {
-    fontFamily: fonts.semibold,
     color: colors.text,
   },
   input: {
     minHeight: 48,
     borderRadius: radii.md,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.white,
     paddingHorizontal: 14,
+    paddingVertical: 12,
     fontFamily: fonts.regular,
     fontSize: 15,
     color: colors.text,
   },
   textarea: {
     minHeight: 120,
-    paddingTop: 12,
-    paddingBottom: 12,
+  },
+  orderPickBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.white,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  orderPickLabel: {
+    flex: 1,
+    fontFamily: fonts.medium,
+    fontSize: 14,
+    color: colors.text,
+  },
+  clearOrder: {
+    alignSelf: 'flex-start',
+  },
+  clearOrderLabel: {
+    fontFamily: fonts.medium,
+    fontSize: 13,
+    color: colors.primaryInk,
+  },
+  inlineSpinner: {
+    alignSelf: 'flex-start',
+  },
+  warnBox: {
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.softYellow,
+    padding: space.md,
+    gap: space.xs,
+  },
+  warnTitle: {
+    fontFamily: fonts.semibold,
+    fontSize: 14,
+    color: colors.text,
+  },
+  warnLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+  },
+  warnLinkLabel: {
+    fontFamily: fonts.semibold,
+    fontSize: 14,
+    color: colors.primaryInk,
+  },
+  warnHint: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    color: colors.textSecondary,
   },
   error: {
     fontFamily: fonts.medium,
     fontSize: 13,
     color: colors.danger,
   },
-  footer: {
-    paddingHorizontal: homeLayout.gutter,
-    paddingTop: 10,
-    backgroundColor: colors.white,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-  },
   submit: {
-    minHeight: 52,
-    borderRadius: radii.md,
+    marginTop: 12,
+    minHeight: 50,
+    borderRadius: radii.pill,
     backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 12,
   },
   submitDisabled: {
     opacity: 0.45,
   },
   submitLabel: {
     fontFamily: fonts.bold,
-    fontSize: 14,
+    fontSize: 16,
     color: colors.text,
+  },
+  hint: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    color: colors.textSecondary,
     textAlign: 'center',
+    marginTop: 4,
   },
   pressed: {
-    opacity: 0.8,
+    opacity: 0.85,
   },
 });

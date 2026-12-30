@@ -1,51 +1,76 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
+  Keyboard,
   Platform,
   Pressable,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useReducedMotion } from 'react-native-reanimated';
 
-import { CatalogSearchField } from '@/components/catalog/CatalogSearchField';
-import { ProductFilterSortBar } from '@/components/catalog/ProductFilterSortBar';
+import { CategoryChipStrip } from '@/components/catalog/CategoryChipStrip';
+import { ProductFilterSortBar, type QuickFilter } from '@/components/catalog/ProductFilterSortBar';
 import { ProductFiltersSheet } from '@/components/catalog/ProductFiltersSheet';
 import { ProductSortSheet } from '@/components/catalog/ProductSortSheet';
 import { RecentSearchChips } from '@/components/catalog/RecentSearchChips';
-import { CatalogImage } from '@/components/home/CatalogImage';
+import {
+  ShopCategoryStrip,
+  ShopEmptyState,
+  ShopStickyNav,
+  type ShopEmptyAction,
+} from '@/components/catalog/ShopCategoryNav';
+import { ShopHeader } from '@/components/catalog/ShopHeader';
+import { FLOATING_CART_CLEARANCE, FloatingCartBar } from '@/components/home/FloatingCartBar';
 import { ProductCard } from '@/components/home/ProductCard';
+import { productCardWidth, productColumns } from '@/components/home/productLayout';
+import { SearchBar, type SearchBarHandle } from '@/components/home/SearchBar';
 import { SearchSuggestions } from '@/components/home/SearchSuggestions';
-import type { SearchSuggestion } from '@/data/searchSuggestions';
 import { AppIcon } from '@/components/ui/AppIcon';
-import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { CatalogSoftErrorBanner } from '@/components/ui/CatalogSoftErrorBanner';
 import { CatalogStatusPanel } from '@/components/ui/CatalogStatusPanel';
-import { ShopCatalogSkeleton } from '@/components/ui/LoadingSkeleton';
-import { colors, fonts, homeLayout, shadow } from '@/constants/theme';
-import { contentColumnWidth } from '@/utils/contentWidth';
+import { ShopCatalogSkeleton, ShopGridSkeleton } from '@/components/ui/LoadingSkeleton';
+import { PressScale, Reveal } from '@/components/ui/Motion';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
-import { useCatalog } from '@/context/CatalogContext';
+import { colors, control, fonts, homeLayout, radii, shadow } from '@/constants/theme';
+import { useCatalog, useEnsureCatalog } from '@/context/CatalogContext';
+import { useMockCart } from '@/context/MockCartContext';
 import { useRecentSearches } from '@/context/RecentSearchesContext';
-import { profileRoutes } from '@/navigation/profileRoutes';
 import { buildReviewSummary, previewReviewsForProduct } from '@/data/productReviews';
+import type { SearchSuggestion } from '@/data/searchSuggestions';
 import type { ShopShelf } from '@/data/shopCatalog';
-import { useKeyboardOverlap } from '@/hooks/useKeyboardOverlap';
+import { useKeyboardVisible } from '@/hooks/useKeyboardOverlap';
 import { useProductListingControls } from '@/hooks/useProductListingControls';
-import type { ProductFiltersState, ProductSortId } from '@/types/productFilters';
-import { buildCategoryOptions, matchesSearch, type ListedProduct } from '@/utils/productFilters';
+import type { LiveSubcategoryRecord } from '@/services/catalogMetaApi';
+import type { DemoProduct } from '@/types/catalog';
+import type { CategoryFilterOption, ProductFiltersState, ProductSortId } from '@/types/productFilters';
 import {
   findCatalogueBrand,
   isValidBrandName,
   normalizeBrandKey,
   productMatchesBrand,
 } from '@/utils/brandIdentity';
+import { formatRupee } from '@/utils/cartBill';
+import { contentColumnWidth } from '@/utils/contentWidth';
+import { titleCaseCategory } from '@/utils/liveCatalogMeta';
+import { isDiscountedProduct, matchesSearch, type ListedProduct } from '@/utils/productFilters';
 import { resolveShopListing } from '@/utils/resolveShopShelf';
+import {
+  buildShopBrowseTree,
+  buildShopSubcategories,
+  findShopCategory,
+  leafShelfId,
+  parentShelfId,
+  SHOP_ALL_ID,
+  type ShopBrowseItem,
+} from '@/utils/shopBrowse';
 import {
   decodeShopFilters,
   decodeShopSort,
@@ -53,41 +78,49 @@ import {
   encodeShopSort,
 } from '@/utils/shopListingParams';
 
+/** Products revealed per scroll page. */
+const PAGE_SIZE = 12;
+const NO_SUBCATEGORIES: LiveSubcategoryRecord[] = [];
+const CLEARED_SCOPE = { category: undefined, parent: undefined, sub: undefined, brand: undefined };
+
 function firstParam(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
-}
-
-function shelfForQuery(shelves: readonly ShopShelf[], value: string): string | undefined {
-  const needle = value.trim().toLowerCase();
-  if (needle.length === 0) {
-    return undefined;
-  }
-  return shelves.find((shelf) => shelf.products.some((product) => matchesSearch(product, needle)))?.id;
 }
 
 function itemLabel(count: number): string {
   return `${count} ${count === 1 ? 'item' : 'items'}`;
 }
 
-function buildListingPool(shelves: readonly ShopShelf[]): ListedProduct[] {
+function toListed(product: DemoProduct, shelfId: string | undefined): ListedProduct {
+  const ratingAverage = UI_PREVIEW_MODE
+    ? buildReviewSummary(previewReviewsForProduct(product)).average
+    : undefined;
+  return { ...product, shelfId, ratingAverage };
+}
+
+function uniqueProducts(shelves: readonly ShopShelf[]): { product: DemoProduct; shelfId: string }[] {
   const seen = new Set<string>();
-  const pool: ListedProduct[] = [];
+  const rows: { product: DemoProduct; shelfId: string }[] = [];
   for (const shelf of shelves) {
     for (const product of shelf.products) {
-      if (seen.has(product.id)) {
-        continue;
+      if (!seen.has(product.id)) {
+        seen.add(product.id);
+        rows.push({ product, shelfId: shelf.id });
       }
-      seen.add(product.id);
-      const ratingAverage = UI_PREVIEW_MODE
-        ? buildReviewSummary(previewReviewsForProduct(product)).average
-        : undefined;
-      pool.push({ ...product, shelfId: shelf.id, ratingAverage });
     }
   }
-  return pool;
+  return rows;
+}
+
+function priceLabel(min: number | null, max: number | null): string {
+  if (min != null && max != null) {
+    return `${formatRupee(min)}–${formatRupee(max)}`;
+  }
+  return min != null ? `${formatRupee(min)}+` : `Up to ${formatRupee(max ?? 0)}`;
 }
 
 export default function ShopScreen() {
+  useEnsureCatalog();
   const params = useLocalSearchParams<{
     category?: string | string[];
     parent?: string | string[];
@@ -97,7 +130,7 @@ export default function ShopScreen() {
     sort?: string | string[];
     filters?: string | string[];
   }>();
-  const requested = firstParam(params.category);
+  const requested = firstParam(params.category) || undefined;
   const routeParentName = (firstParam(params.parent) ?? '').trim();
   const routeSubName = (firstParam(params.sub) ?? '').trim();
   const routeBrandRaw = (firstParam(params.brand) ?? '').trim();
@@ -105,44 +138,57 @@ export default function ShopScreen() {
   const brandFilterKey = brandFilterActive ? normalizeBrandKey(routeBrandRaw) : '';
   const routeQuery = firstParam(params.q) ?? '';
   const routeSort = decodeShopSort(firstParam(params.sort));
-  const routeFilters = useMemo(
-    () => decodeShopFilters(firstParam(params.filters)),
-    [params.filters],
-  );
+  const rawFilters = firstParam(params.filters);
+  const routeFilters = useMemo(() => decodeShopFilters(rawFilters), [rawFilters]);
   const listingSeedKey = [
     requested ?? '',
     routeParentName,
     routeSubName,
     brandFilterKey,
-    routeQuery,
     firstParam(params.sort) ?? '',
-    firstParam(params.filters) ?? '',
+    rawFilters ?? '',
   ].join('|');
-  const insets = useSafeAreaInsets();
-  const keyboardOverlap = useKeyboardOverlap();
+
+  const keyboardVisible = useKeyboardVisible();
+  const reduced = useReducedMotion();
   const { width } = useWindowDimensions();
   const contentWidth = contentColumnWidth(width);
-  const sidebarWidth = contentWidth < 380 ? 70 : 84;
-  const cardGap = 8;
-  const cardInset = 8;
-  /** Brand listings use the full content width (no category sidebar). */
-  const gridWidth = Math.max(0, brandFilterActive ? contentWidth : contentWidth - sidebarWidth);
-  const gridInner = Math.max(0, gridWidth - cardInset * 2);
-  const pairedWidth = Math.floor((gridInner - cardGap) / 2);
-  /** Need ~140px so price + ADD fit; below that use a single column on small phones. */
-  const columns = pairedWidth >= 140 ? 2 : 1;
-  const cardWidth = columns === 2 ? pairedWidth : gridInner;
-  const { listShelves, initialLoading, liveEnabled, state, products: catalogProducts, message, refresh, refreshing } =
-    useCatalog();
+  const compact = contentWidth < 360;
+  const gutter = compact ? 12 : homeLayout.gutter;
+  const gap = compact ? 10 : 12;
+  const columns = productColumns(contentWidth, 2, gutter * 2, gap);
+  const cardWidth = productCardWidth(contentWidth, columns, gutter * 2, gap);
+
+  const {
+    listShelves,
+    initialLoading,
+    loadingMore,
+    liveEnabled,
+    state,
+    products: catalogProducts,
+    remoteCategories,
+    loadSubcategories,
+    message,
+    refresh,
+    refreshing,
+  } = useCatalog();
+  const { totalCount } = useMockCart();
   const { queries: recentQueries, remember, removeQuery, clearHistory } = useRecentSearches();
-  const shelves = useMemo(() => listShelves(requested), [listShelves, requested]);
-  const [overrideId, setOverrideId] = useState<string | null>(null);
-  const [seenRequest, setSeenRequest] = useState(requested);
+  const shelves = useMemo(() => listShelves(liveEnabled ? undefined : requested), [listShelves, liveEnabled, requested]);
+
   const [draftQuery, setDraftQuery] = useState<string | null>(null);
   const [seenQuery, setSeenQuery] = useState(routeQuery);
-  const [searchOpen, setSearchOpen] = useState(routeQuery.trim().length > 0);
+  const [searchActive, setSearchActive] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [depth, setDepth] = useState(0);
+  const [remoteSubs, setRemoteSubs] = useState<{ id: string; rows: LiveSubcategoryRecord[] } | null>(null);
   const listRef = useRef<{ scrollToOffset: (options: { offset: number; animated?: boolean }) => void } | null>(null);
+  const searchRef = useRef<SearchBarHandle | null>(null);
+  const scrollY = useRef(0);
+  const stickyAt = useRef(120);
+  const viewport = useRef(500);
+  const lastNeedle = useRef('');
 
   async function handleRetry() {
     if (retrying) {
@@ -156,541 +202,844 @@ export default function ShopScreen() {
     }
   }
 
-  if (requested !== seenRequest) {
-    setSeenRequest(requested);
-    setOverrideId(null);
-  }
-
   if (routeQuery !== seenQuery) {
     setSeenQuery(routeQuery);
     setDraftQuery(null);
-    if (routeQuery.trim().length > 0) {
-      setSearchOpen(true);
-    }
   }
 
   const query = draftQuery ?? routeQuery;
   const needle = query.trim().toLowerCase();
-  /**
-   * Explicit category/subcategory from the route or sidebar — never invent a substitute shelf.
-   * Membership uses product.Category / product.SubCategory (with parent+sub route names).
-   */
-  const requestedKey = overrideId ?? requested;
+
   const catalogueBrand = useMemo(
     () => (brandFilterActive ? findCatalogueBrand(catalogProducts, routeBrandRaw) : undefined),
     [brandFilterActive, catalogProducts, routeBrandRaw],
   );
   const brandDisplayName = catalogueBrand?.name ?? (brandFilterActive ? routeBrandRaw : '');
-  /** Brand mode ignores category shelf resolution — listing is brand-scoped only. */
-  const hasExplicitBrowse = !brandFilterActive && Boolean(requestedKey || routeParentName || routeSubName);
+  const hasExplicitBrowse = !brandFilterActive && Boolean(requested || routeParentName || routeSubName);
   const resolution = useMemo(
     () =>
       brandFilterActive
         ? { status: 'none' as const, products: [] as const }
         : resolveShopListing({
-            shelfId: requestedKey,
-            parentName: overrideId ? undefined : routeParentName || undefined,
-            subcategoryName: overrideId ? undefined : routeSubName || undefined,
+            shelfId: requested,
+            parentName: routeParentName || undefined,
+            subcategoryName: routeSubName || undefined,
             shelves,
             products: catalogProducts,
           }),
-    [
-      brandFilterActive,
-      catalogProducts,
-      overrideId,
-      requestedKey,
-      routeParentName,
-      routeSubName,
-      shelves,
-    ],
+    [brandFilterActive, catalogProducts, requested, routeParentName, routeSubName, shelves],
   );
 
-  const matchedShelf: ShopShelf | undefined = useMemo(() => {
-    if (resolution.status !== 'matched' && resolution.status !== 'empty') {
-      return undefined;
-    }
-    if (resolution.status === 'empty') {
-      return {
-        id: resolution.shelfId ?? requestedKey ?? 'empty-shelf',
-        name: resolution.shelfName,
-        image: { uri: '' },
-        products: [],
-      };
-    }
-    const existing = shelves.find((shelf) => shelf.id === resolution.shelfId);
-    return {
-      id: resolution.shelfId,
-      name: resolution.shelfName,
-      image: existing?.image ?? resolution.products[0]?.image ?? { uri: '' },
-      products: resolution.products,
-    };
-  }, [requestedKey, resolution, shelves]);
+  const tree = useMemo(
+    () => buildShopBrowseTree({ liveEnabled, products: catalogProducts, shelves, remoteCategories }),
+    [catalogProducts, liveEnabled, remoteCategories, shelves],
+  );
+  const categories = useMemo<ShopBrowseItem[]>(
+    () => (tree.length > 0 ? [{ id: SHOP_ALL_ID, name: 'All', count: 0, isAll: true }, ...tree] : []),
+    [tree],
+  );
 
-  const categoryInvalid = hasExplicitBrowse && resolution.status === 'invalid';
-  const categoryEmpty = hasExplicitBrowse && resolution.status === 'empty';
-  const defaultShelf =
-    shelves.find((shelf) => shelf.products.length > 0) ?? shelves[0];
-  const queryHintId = !hasExplicitBrowse ? shelfForQuery(shelves, routeQuery) : undefined;
-  const active =
-    matchedShelf ??
-    (!hasExplicitBrowse
-      ? shelves.find((shelf) => shelf.id === queryHintId) ?? defaultShelf
-      : undefined);
+  const resolvedId = resolution.status === 'matched' || resolution.status === 'empty' ? resolution.shelfId : undefined;
+  const resolvedName =
+    resolution.status === 'matched' || resolution.status === 'empty' ? resolution.shelfName : '';
+  const category = hasExplicitBrowse
+    ? findShopCategory(tree, {
+        shelfId: resolvedId ?? requested,
+        parentName: routeParentName,
+        product: resolution.products[0],
+      })
+    : undefined;
+  const categoryId = category?.id;
+  const categoryName = category?.name;
+  const subcategoryId = category && resolvedId && resolvedId !== category.id ? resolvedId : undefined;
+  const subcategoryName = subcategoryId
+    ? (category?.children.find((child) => child.id === subcategoryId)?.name ??
+      (liveEnabled ? titleCaseCategory(resolvedName) : resolvedName))
+    : '';
 
-  // Align route category id after successful remap; keep parent/sub for back-stack honesty.
+  // Align route category id after a successful remap.
   useEffect(() => {
-    if (overrideId || resolution.status !== 'matched') {
-      return;
+    if (resolution.status === 'matched' && requested && resolution.shelfId !== requested) {
+      router.setParams({ category: resolution.shelfId });
     }
-    if (!requested || resolution.shelfId === requested) {
-      return;
-    }
-    router.setParams({ category: resolution.shelfId });
-  }, [overrideId, requested, resolution]);
+  }, [requested, resolution]);
 
-  const pool = useMemo(() => {
-    // Brand listing: exact brand match on catalogue products only — never fall back to unit/name.
+  useEffect(() => {
+    if (!liveEnabled || !categoryId || !categoryName) {
+      return;
+    }
+    let cancelled = false;
+    loadSubcategories(categoryName)
+      .then((rows) => {
+        if (!cancelled) {
+          setRemoteSubs({ id: categoryId, rows });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [categoryId, categoryName, liveEnabled, loadSubcategories]);
+
+  const subcategories = useMemo<ShopBrowseItem[]>(() => {
+    if (!category) {
+      return [];
+    }
+    const remote = remoteSubs?.id === category.id ? remoteSubs.rows : NO_SUBCATEGORIES;
+    const items = buildShopSubcategories(
+      category,
+      remote,
+      subcategoryId ? { id: subcategoryId, name: subcategoryName } : undefined,
+    );
+    return items.length > 0
+      ? [{ id: category.id, name: 'View all', count: category.count, isAll: true }, ...items]
+      : [];
+  }, [category, remoteSubs, subcategoryId, subcategoryName]);
+
+  const catalogue = useMemo(() => uniqueProducts(shelves), [shelves]);
+
+  /** Products in the current category, subcategory or brand, before search and filters. */
+  const scoped = useMemo<readonly DemoProduct[]>(() => {
     if (brandFilterActive) {
       const seen = new Set<string>();
-      const brandPool: ListedProduct[] = [];
-      for (const product of catalogProducts) {
+      return catalogProducts.filter((product) => {
         if (!productMatchesBrand(product, routeBrandRaw) || seen.has(product.id)) {
-          continue;
+          return false;
         }
         seen.add(product.id);
-        const ratingAverage = UI_PREVIEW_MODE
-          ? buildReviewSummary(previewReviewsForProduct(product)).average
-          : undefined;
-        brandPool.push({ ...product, shelfId: `brand:${brandFilterKey}`, ratingAverage });
-      }
-      return brandPool;
+        return true;
+      });
+    }
+    return hasExplicitBrowse ? resolution.products : catalogue.map((row) => row.product);
+  }, [brandFilterActive, catalogProducts, catalogue, hasExplicitBrowse, resolution, routeBrandRaw]);
+
+  const { pool, scopeProductIds, categoryOptions, categoryTitle } = useMemo(() => {
+    if (brandFilterActive) {
+      return {
+        pool: scoped.map((product) => toListed(product, `brand:${brandFilterKey}`)),
+        scopeProductIds: undefined,
+        categoryOptions: [] as CategoryFilterOption[],
+        categoryTitle: 'Categories',
+      };
+    }
+    const leafOf = (row: { product: DemoProduct; shelfId: string }) =>
+      (liveEnabled ? leafShelfId(row.product) : undefined) ?? row.shelfId;
+    const toOption = (item: ShopBrowseItem): CategoryFilterOption => ({ id: item.id, name: item.name, count: item.count });
+
+    let options: CategoryFilterOption[] = [];
+    let byParent = false;
+    if (!hasExplicitBrowse) {
+      byParent = liveEnabled;
+      options = tree.filter((item) => item.count > 0).map(toOption);
+    } else if (category && !subcategoryId) {
+      options = category.children.map(toOption);
+    }
+    if (options.length < 2 && routeFilters.categoryIds.length === 0) {
+      options = [];
     }
 
-    const all = buildListingPool(shelves);
-    // Tag resolved members with the active shelf id so search/filter stay scoped.
-    if (matchedShelf && resolution.status === 'matched') {
-      const memberIds = new Set(matchedShelf.products.map((product) => product.id));
-      const tagged = all.map((product) =>
-        memberIds.has(product.id) ? { ...product, shelfId: matchedShelf.id } : product,
-      );
-      for (const product of matchedShelf.products) {
-        if (tagged.some((row) => row.id === product.id)) {
-          continue;
-        }
-        const ratingAverage = UI_PREVIEW_MODE
-          ? buildReviewSummary(previewReviewsForProduct(product)).average
-          : undefined;
-        tagged.push({ ...product, shelfId: matchedShelf.id, ratingAverage });
-      }
-      return tagged;
+    // Older links may filter by shelves outside this grouping; honour them across the catalogue.
+    const offered = new Set(options.map((option) => option.id));
+    if (routeFilters.categoryIds.some((id) => !offered.has(id))) {
+      const leafCounts = new Map<string, number>();
+      const legacy = catalogue.map((row) => {
+        const id = leafOf(row);
+        leafCounts.set(id, (leafCounts.get(id) ?? 0) + 1);
+        return toListed(row.product, id);
+      });
+      return {
+        pool: legacy,
+        scopeProductIds: undefined,
+        categoryOptions: shelves
+          .filter((shelf) => leafCounts.has(shelf.id))
+          .map((shelf) => ({ id: shelf.id, name: shelf.name, count: leafCounts.get(shelf.id) ?? 0 })),
+        categoryTitle: 'Categories',
+      };
     }
-    return all;
+
+    const ids = new Set(scoped.map((product) => product.id));
+    const tagged = catalogue.map((row) =>
+      toListed(row.product, byParent ? (parentShelfId(row.product) ?? row.shelfId) : leafOf(row)),
+    );
+    const known = new Set(tagged.map((product) => product.id));
+    for (const product of scoped) {
+      if (!known.has(product.id)) {
+        tagged.push(toListed(product, leafShelfId(product)));
+      }
+    }
+    return {
+      pool: tagged,
+      scopeProductIds: hasExplicitBrowse ? (ids as ReadonlySet<string>) : undefined,
+      categoryOptions: options,
+      categoryTitle: hasExplicitBrowse ? 'Subcategories' : 'Categories',
+    };
   }, [
     brandFilterActive,
     brandFilterKey,
-    catalogProducts,
-    matchedShelf,
-    resolution.status,
-    routeBrandRaw,
+    catalogue,
+    category,
+    hasExplicitBrowse,
+    liveEnabled,
+    routeFilters,
+    scoped,
     shelves,
+    subcategoryId,
+    tree,
   ]);
-  const brandEmpty = brandFilterActive && pool.length === 0;
-  const categoryOptions = useMemo(
-    () => (brandFilterActive ? [] : buildCategoryOptions(shelves)),
-    [brandFilterActive, shelves],
+
+  const pricePool = useMemo(
+    () => (scopeProductIds ? pool.filter((product) => scopeProductIds.has(product.id)) : pool),
+    [pool, scopeProductIds],
   );
 
-  const syncListingParams = useCallback(
-    (next: { filters: ProductFiltersState; sort: ProductSortId; q?: string }) => {
-      router.setParams({
-        filters: encodeShopFilters(next.filters),
-        sort: encodeShopSort(next.sort),
-        ...(next.q !== undefined ? { q: next.q.trim() ? next.q.trim() : undefined } : {}),
-      });
-    },
-    [],
-  );
+  const syncListingParams = useCallback((next: { filters: ProductFiltersState; sort: ProductSortId }) => {
+    router.setParams({ filters: encodeShopFilters(next.filters), sort: encodeShopSort(next.sort) });
+  }, []);
 
-  const commitSearch = useCallback(
-    (next: string) => {
-      const trimmed = next.trim();
-      setDraftQuery(null);
-      router.setParams({ q: trimmed.length > 0 ? trimmed : undefined });
-      if (trimmed) {
-        remember(trimmed);
-      }
-    },
-    [remember],
-  );
-
-  /**
-   * Shelf lock: keep search inside an explicitly selected category/subcategory.
-   * Home/global search (`/shop?q=`) stays unscoped. Default Shop browse scopes to the sidebar shelf.
-   */
-  const listingShelfId = brandFilterActive
+  const scopeKey = brandFilterActive
     ? `brand:${brandFilterKey}`
-    : matchedShelf
-      ? matchedShelf.id
-      : needle
-        ? undefined
-        : active?.id;
+    : hasExplicitBrowse
+      ? (resolvedId ?? requested ?? `${routeParentName}/${routeSubName}`)
+      : SHOP_ALL_ID;
 
   const listing = useProductListingControls({
     pool,
     query,
-    activeShelfId: listingShelfId,
-    scopeKey: brandFilterActive
-      ? `brand:${brandFilterKey}`
-      : (matchedShelf?.id ?? (needle ? 'search' : active?.id ?? 'shop')),
+    scopeProductIds,
+    scopeKey,
     seedFilters: routeFilters,
     seedSort: routeSort,
     seedKey: listingSeedKey,
     onListingChange: syncListingParams,
   });
-  const products = listing.products;
+  const { products, filters, applyFilters } = listing;
+  const count = products.length;
+
+  const viewKey = `${scopeKey}|${needle}|${listing.sort}|${encodeShopFilters(filters) ?? ''}`;
+  const [paging, setPaging] = useState({ key: viewKey, limit: PAGE_SIZE });
+  if (paging.key !== viewKey) {
+    setPaging({ key: viewKey, limit: PAGE_SIZE });
+  }
+  const limit = paging.key === viewKey ? paging.limit : PAGE_SIZE;
+  const visible = useMemo(() => products.slice(0, limit), [limit, products]);
+  const hasMore = count > limit;
+
+  const loadNextPage = useCallback(() => {
+    if (hasMore) {
+      setPaging({ key: viewKey, limit: limit + PAGE_SIZE });
+    }
+  }, [hasMore, limit, viewKey]);
 
   useEffect(() => {
-    listRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [active?.id, needle, listing.filters, listing.sort]);
+    // Changes made from the sticky bar keep it in place; typing returns to the top.
+    const typed = lastNeedle.current !== needle;
+    lastNeedle.current = needle;
+    const target = !typed && scrollY.current >= stickyAt.current ? stickyAt.current + 4 : 0;
+    if (scrollY.current > 0) {
+      listRef.current?.scrollToOffset({ offset: target, animated: false });
+      if (target === 0) {
+        scrollY.current = 0;
+        setDepth(0);
+      }
+    }
+  }, [needle, viewKey]);
 
-  if (liveEnabled && initialLoading) {
-    return (
-      <View style={styles.screen}>
-        <AppScreenHeader title="Shop" showBack={false} />
-        <ShopCatalogSkeleton cardWidth={cardWidth} />
-      </View>
-    );
+  function onScroll(event: NativeSyntheticEvent<NativeScrollEvent>) {
+    const y = event.nativeEvent.contentOffset.y;
+    scrollY.current = y;
+    const next = y > stickyAt.current + 900 ? 2 : y >= stickyAt.current ? 1 : 0;
+    if (next !== depth) {
+      setDepth(next);
+    }
   }
 
-  if (liveEnabled && state.status === 'error' && catalogProducts.length === 0) {
-    return (
-      <View style={styles.screen}>
-        <AppScreenHeader title="Shop" showBack={false} />
-        <CatalogStatusPanel
-          kind="error"
-          message={message}
-          onRetry={() => void handleRetry()}
-          retrying={retrying || refreshing}
-        />
-      </View>
-    );
+  function scrollToTop() {
+    listRef.current?.scrollToOffset({ offset: 0, animated: !reduced });
   }
 
-  // Ready + empty only — error/loading keep their own panels so failures are not shown as "no products".
-  if (
-    liveEnabled &&
-    state.status === 'ready' &&
-    shelves.every((shelf) => shelf.products.length === 0)
-  ) {
-    return (
-      <View style={styles.screen}>
-        <AppScreenHeader title="Shop" showBack={false} />
-        <CatalogStatusPanel
-          kind="empty"
-          title="No products yet"
-          message="No products are available for this store yet."
-          onRetry={() => void handleRetry()}
-          retrying={retrying || refreshing}
-        />
-      </View>
-    );
+  function closeSearch() {
+    setSearchActive(false);
+    searchRef.current?.blur();
+    Keyboard.dismiss();
+  }
+
+  function commitSearch(next: string) {
+    const trimmed = next.trim();
+    setDraftQuery(trimmed === routeQuery ? null : trimmed);
+    router.setParams({ q: trimmed.length > 0 ? trimmed : undefined });
+    if (trimmed) {
+      remember(trimmed);
+    }
+  }
+
+  function submitSearch(next: string) {
+    commitSearch(next);
+    if (next.trim()) {
+      closeSearch();
+    }
+  }
+
+  function browseAll(keepQuery = false) {
+    if (!keepQuery) {
+      setDraftQuery(routeQuery ? '' : null);
+    }
+    router.setParams({
+      ...CLEARED_SCOPE,
+      filters: undefined,
+      ...(keepQuery ? { q: query.trim() || undefined } : { q: undefined, sort: undefined }),
+    });
+  }
+
+  function openShelf(id: string, parent?: string, sub?: string, nextQuery = query.trim()) {
+    router.setParams({
+      category: id,
+      parent,
+      sub,
+      brand: undefined,
+      filters: undefined,
+      q: nextQuery || undefined,
+    });
+  }
+
+  function selectCategory(item: ShopBrowseItem) {
+    if (item.isAll) {
+      if (hasExplicitBrowse) {
+        browseAll(true);
+      }
+      return;
+    }
+    if (item.id === resolvedId) {
+      return;
+    }
+    openShelf(item.id, liveEnabled ? item.name : undefined);
+  }
+
+  function selectSubcategory(item: ShopBrowseItem) {
+    if (!category || item.id === resolvedId) {
+      return;
+    }
+    openShelf(item.id, category.name, item.isAll ? undefined : item.name);
   }
 
   function pickSuggestion(item: SearchSuggestion) {
+    closeSearch();
     if (item.kind === 'product' && item.productId) {
       router.push({ pathname: '/product/[id]', params: { id: item.productId } });
       return;
     }
     if (item.kind === 'brand' && item.title) {
-      setDraftQuery('');
-      router.setParams({
-        brand: item.title,
-        category: undefined,
-        parent: undefined,
-        sub: undefined,
-        q: undefined,
-        filters: undefined,
-      });
+      setDraftQuery(routeQuery ? '' : null);
+      router.setParams({ ...CLEARED_SCOPE, brand: item.title, q: undefined, filters: undefined });
       return;
     }
     if (item.kind === 'category' && item.categoryId) {
-      setDraftQuery('');
-      selectShelf(item.categoryId);
+      setDraftQuery(routeQuery ? '' : null);
+      const owner = findShopCategory(tree, { shelfId: item.categoryId });
+      const child = owner?.children.find((entry) => entry.id === item.categoryId);
+      openShelf(item.categoryId, liveEnabled ? owner?.name : undefined, child?.name, '');
       return;
     }
-    setDraftQuery(item.title);
+    commitSearch(item.title);
   }
 
-  function selectShelf(id: string) {
-    setOverrideId(id);
-    const shelf = shelves.find((row) => row.id === id);
-    // Shelf change resets brand scope + filters while keeping search/sort.
-    router.setParams({
-      category: id,
-      brand: undefined,
-      filters: undefined,
-      parent: undefined,
-      sub: shelf?.name,
+  const shell = (body: ReactNode) => (
+    <View style={styles.screen}>
+      <View style={[styles.column, { width: contentWidth }]}>
+        <ShopHeader title="Shop" compact={compact} />
+        {body}
+      </View>
+    </View>
+  );
+
+  if (liveEnabled && initialLoading) {
+    return shell(<ShopCatalogSkeleton cardWidth={cardWidth} gap={gap} gutter={gutter} />);
+  }
+
+  if (liveEnabled && state.status === 'error' && catalogProducts.length === 0) {
+    return shell(
+      <CatalogStatusPanel
+        kind="error"
+        message={message}
+        onRetry={() => void handleRetry()}
+        retrying={retrying || refreshing}
+      />,
+    );
+  }
+
+  if (shelves.every((shelf) => shelf.products.length === 0)) {
+    return shell(
+      <CatalogStatusPanel
+        kind="empty"
+        title="No products yet"
+        message="No products are available for this store yet."
+        onRetry={liveEnabled ? () => void handleRetry() : undefined}
+        retrying={retrying || refreshing}
+      />,
+    );
+  }
+
+  const brandEmpty = brandFilterActive && scoped.length === 0;
+  const categoryInvalid = hasExplicitBrowse && resolution.status === 'invalid' && !category;
+  const categoryEmpty = hasExplicitBrowse && !categoryInvalid && scoped.length === 0;
+  const scopeMissing = brandEmpty || categoryInvalid || categoryEmpty;
+  const awaitingPages = loadingMore && count === 0;
+
+  const scopeName = brandFilterActive
+    ? brandDisplayName
+    : subcategoryName || categoryName || (resolvedName && liveEnabled ? titleCaseCategory(resolvedName) : resolvedName);
+  const title = categoryInvalid
+    ? 'Category unavailable'
+    : scopeName || (needle ? 'Search results' : 'All products');
+  const eyebrow = brandFilterActive ? 'Brand' : subcategoryId && categoryName ? categoryName : 'MayapurBazaar';
+  const selectedCategoryId = hasExplicitBrowse ? (categoryId ?? null) : SHOP_ALL_ID;
+  const selectedSubId = subcategoryId ?? categoryId;
+
+  const quickFilters: QuickFilter[] = [];
+  if (filters.priceMin != null || filters.priceMax != null) {
+    quickFilters.push({
+      id: 'price',
+      label: priceLabel(filters.priceMin, filters.priceMax),
+      active: true,
+      removable: true,
+      onPress: () => applyFilters({ ...filters, priceMin: null, priceMax: null }),
+    });
+  }
+  if (filters.categoryIds.length > 0) {
+    const only = categoryOptions.find((option) => option.id === filters.categoryIds[0]);
+    quickFilters.push({
+      id: 'categories',
+      label:
+        filters.categoryIds.length === 1 && only ? only.name : `${filters.categoryIds.length} categories`,
+      active: true,
+      removable: true,
+      onPress: () => applyFilters({ ...filters, categoryIds: [] }),
+    });
+  }
+  if (filters.ratingStars.length > 0) {
+    quickFilters.push({
+      id: 'rating',
+      label: `${filters.ratingStars.join(', ')} star`,
+      active: true,
+      removable: true,
+      onPress: () => applyFilters({ ...filters, ratingStars: [] }),
+    });
+  }
+  if (filters.discountedOnly || scoped.some(isDiscountedProduct)) {
+    quickFilters.push({
+      id: 'sale',
+      label: 'On sale',
+      icon: 'percent',
+      active: filters.discountedOnly,
+      onPress: () => applyFilters({ ...filters, discountedOnly: !filters.discountedOnly }),
+    });
+  }
+  if (listing.stockFilterSupported) {
+    quickFilters.push({
+      id: 'stock',
+      label: 'In stock',
+      icon: 'box',
+      active: filters.inStockOnly,
+      onPress: () => applyFilters({ ...filters, inStockOnly: !filters.inStockOnly }),
     });
   }
 
-  const count = products.length;
-  const title = brandFilterActive
-    ? `${brandDisplayName} Products`
-    : matchedShelf?.name ??
-      active?.name ??
-      (categoryInvalid ? 'Category unavailable' : categoryEmpty ? routeSubName || 'Category' : 'Shop');
-  const headerTitle =
-    routeParentName && !brandFilterActive && !matchedShelf
-      ? routeParentName
-      : routeParentName && hasExplicitBrowse
-        ? routeParentName
-        : title;
+  const toolbar = scopeMissing ? null : (
+    <ProductFilterSortBar
+      variant="toolbar"
+      sort={listing.sort}
+      activeFilterCount={listing.activeFilterCount}
+      quickFilters={quickFilters}
+      onClearAll={listing.clearFilters}
+      onOpenFilters={listing.openFilters}
+      onOpenSort={listing.openSort}
+    />
+  );
+
+  const allAction = (testID: string): ShopEmptyAction => ({
+    label: 'Browse all products',
+    accessibilityLabel: 'Browse all of Shop',
+    onPress: () => browseAll(),
+    testID,
+  });
+
+  const emptyState = count > 0 ? undefined : (() => {
+    if (awaitingPages) {
+      return <ShopGridSkeleton cardWidth={cardWidth} gap={gap} gutter={gutter} count={4} />;
+    }
+    if (brandEmpty) {
+      return (
+        <ShopEmptyState
+          icon="tag"
+          title="No products available"
+          body={`We couldn't find any ${brandDisplayName} products right now.`}
+          actions={[allAction('shop-browse-all-brand')]}
+          testID="shop-brand-empty"
+        />
+      );
+    }
+    if (categoryInvalid) {
+      return (
+        <ShopEmptyState
+          icon="categories"
+          title="Category unavailable"
+          body="This category may have moved or is no longer offered."
+          actions={[allAction('shop-browse-all')]}
+          testID="shop-category-unavailable"
+        />
+      );
+    }
+    if (categoryEmpty) {
+      const actions = [allAction('shop-browse-all-empty')];
+      if (subcategoryId && category && category.count > 0) {
+        actions.unshift({
+          label: `See all ${category.name}`,
+          onPress: () => openShelf(category.id, category.name, undefined, ''),
+          testID: 'shop-browse-parent',
+        });
+      }
+      return (
+        <ShopEmptyState
+          icon="basket"
+          title="No products here yet"
+          body={`${scopeName || 'This category'} has nothing in stock right now. Try another category.`}
+          actions={actions}
+          testID="shop-category-empty"
+        />
+      );
+    }
+    const actions: ShopEmptyAction[] = [];
+    if (listing.hasActiveFilters) {
+      actions.push({ label: 'Clear filters', onPress: listing.clearFilters, testID: 'shop-clear-filters' });
+    }
+    if (needle) {
+      const elsewhere =
+        hasExplicitBrowse && catalogue.some((row) => matchesSearch(row.product, needle));
+      if (elsewhere) {
+        actions.push({
+          label: 'Search all products',
+          onPress: () => browseAll(true),
+          testID: 'shop-search-everywhere',
+        });
+      }
+      actions.push({
+        label: 'Clear search',
+        onPress: () => {
+          setSearchActive(false);
+          Keyboard.dismiss();
+          commitSearch('');
+        },
+        testID: 'shop-clear-search',
+      });
+    }
+    return (
+      <ShopEmptyState
+        icon={needle ? 'search' : 'sliders'}
+        title={needle ? 'No results found' : 'No matching products'}
+        body={
+          needle
+            ? `Nothing${scopeName ? ` in ${scopeName}` : ''} matches “${query.trim()}”${
+                listing.hasActiveFilters ? ' with these filters' : ''
+              }. Try a different word or check the spelling.`
+            : 'Try removing a filter to see more products.'
+        }
+        actions={actions.slice(0, 2)}
+        testID="shop-no-results"
+      />
+    );
+  })();
+
+  const showCategories = !brandFilterActive && categories.length > 0;
+  const stickyVisible = depth > 0 && count > 0;
+  const showSuggestions = searchActive && needle.length > 0 && draftQuery !== null;
+  const showRecent = searchActive && needle.length === 0 && recentQueries.length > 0;
+  const countText = `${loadingMore ? `${count}+ items` : itemLabel(count)}${
+    needle ? ` for “${query.trim()}”` : listing.hasActiveFilters ? (count === 1 ? ' matches' : ' match') : ''
+  }`;
+
   return (
     <View style={styles.screen}>
       <View style={[styles.column, { width: contentWidth }]}>
-        <AppScreenHeader
-          title={headerTitle}
-          fallbackHref="/home"
-          titleWeight="semibold"
-          right={
-            <View style={styles.headerActions}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={searchOpen ? 'Hide search' : 'Search'}
-                onPress={() => setSearchOpen((open) => !open)}
-                style={({ pressed }) => [styles.menuButton, pressed && styles.pressed]}
-                testID="shop-search-toggle">
-                <AppIcon name="search" color={colors.text} size={22} />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Wishlist"
-                onPress={() => router.push(profileRoutes.wishlist)}
-                style={({ pressed }) => [styles.menuButton, pressed && styles.pressed]}
-                testID="shop-wishlist">
-                <AppIcon name="heart" color={colors.text} size={22} />
-              </Pressable>
-            </View>
-          }
-        />
-
-        <View style={styles.chrome}>
-          {liveEnabled && message && catalogProducts.length > 0 ? (
-            <CatalogSoftErrorBanner
-              message={message}
-              onRetry={() => void handleRetry()}
-              retrying={retrying || refreshing}
-            />
-          ) : null}
-          {searchOpen ? (
-            <CatalogSearchField
-              value={query}
-              onChange={setDraftQuery}
-              onSubmit={commitSearch}
-              placeholder={`Search in ${headerTitle}`}
-              accessibilityLabel="Search products"
-              testID="shop-search-input"
-            />
-          ) : null}
-          {searchOpen && needle.length === 0 ? (
-            <RecentSearchChips
-              queries={recentQueries}
-              onSelect={(q) => commitSearch(q)}
-              onRemove={removeQuery}
-              onClearAll={clearHistory}
-            />
-          ) : null}
-          <ProductFilterSortBar
-            variant="combined"
-            sort={listing.sort}
-            activeFilterCount={listing.activeFilterCount}
-            onOpenFilters={listing.openFilters}
-            onOpenSort={listing.openSort}
+        <ShopHeader title={title} eyebrow={eyebrow} compact={compact}>
+          <SearchBar
+            ref={searchRef}
+            controlled={{
+              value: query,
+              onChange: (next) => {
+                setSearchActive(true);
+                setDraftQuery(next);
+                if (!next && routeQuery) {
+                  router.setParams({ q: undefined });
+                }
+              },
+              onSubmit: submitSearch,
+              onFocusChange: (focused) => {
+                setSearchFocused(focused);
+                if (focused) {
+                  setSearchActive(true);
+                }
+              },
+              placeholder: scopeName ? `Search in ${scopeName}` : 'Search groceries, brands, etc.',
+              hintSource: scopeName ? undefined : catalogProducts,
+              testID: 'shop-search-input',
+            }}
           />
-          {needle.length > 0 ? (
-            <SearchSuggestions query={query} onPick={pickSuggestion} style={styles.suggestions} />
+        </ShopHeader>
+
+        <View style={styles.body}>
+          <FlatList
+            ref={(node) => {
+              listRef.current = node;
+            }}
+            key={columns}
+            style={styles.list}
+            data={visible}
+            keyExtractor={(product) => product.id}
+            numColumns={columns}
+            columnWrapperStyle={columns > 1 ? { gap, paddingHorizontal: gutter } : undefined}
+            renderItem={({ item }) => (
+              <View
+                style={[
+                  styles.cell,
+                  { width: cardWidth, marginBottom: gap },
+                  columns === 1 && { marginLeft: gutter },
+                ]}>
+                <ProductCard product={item} compact={compact} stacked={columns > 1} />
+              </View>
+            )}
+            ListHeaderComponent={
+              <View>
+                {liveEnabled && message && catalogProducts.length > 0 ? (
+                  <CatalogSoftErrorBanner
+                    message={message}
+                    onRetry={() => void handleRetry()}
+                    retrying={retrying || refreshing}
+                  />
+                ) : null}
+                {showCategories ? (
+                  <ShopCategoryStrip
+                    items={categories}
+                    selectedId={selectedCategoryId}
+                    width={contentWidth}
+                    onSelect={(item) => selectCategory(item)}
+                  />
+                ) : (
+                  <View style={styles.spacer} />
+                )}
+                <View
+                  style={styles.controls}
+                  onLayout={(event) => {
+                    const { y, height } = event.nativeEvent.layout;
+                    stickyAt.current = Math.max(60, y > 60 ? y : y + height);
+                  }}>
+                  {subcategories.length > 0 ? (
+                    <Reveal replayKey={categoryId} offset={6}>
+                      <CategoryChipStrip
+                        items={subcategories}
+                        selectedId={selectedSubId}
+                        onSelect={(item) => selectSubcategory(item)}
+                        tone="onLight"
+                        accessibilityLabel={`Subcategories in ${categoryName}`}
+                        contentStyle={styles.chipInset}
+                        testIDPrefix="shop-sub-"
+                      />
+                    </Reveal>
+                  ) : null}
+                  {toolbar}
+                </View>
+                {count > 0 ? (
+                  <View style={[styles.summary, { paddingHorizontal: gutter }]}>
+                    <Text
+                      numberOfLines={1}
+                      accessibilityLiveRegion="polite"
+                      style={styles.summaryText}
+                      testID="shop-item-count">
+                      {countText}
+                    </Text>
+                    {brandFilterActive ? (
+                      <PressScale
+                        accessibilityRole="button"
+                        accessibilityLabel="Clear brand and browse all products"
+                        hitSlop={10}
+                        onPress={() => browseAll()}
+                        testID="shop-clear-brand">
+                        <Text style={styles.link}>All products</Text>
+                      </PressScale>
+                    ) : null}
+                  </View>
+                ) : (
+                  <View style={styles.spacer} />
+                )}
+              </View>
+            }
+            ListEmptyComponent={emptyState}
+            ListFooterComponent={
+              hasMore ? (
+                <View style={styles.footer}>
+                  <Text style={styles.footerText}>
+                    Showing {visible.length} of {count}
+                  </Text>
+                  <PressScale
+                    accessibilityRole="button"
+                    accessibilityLabel="Show more products"
+                    onPress={loadNextPage}
+                    style={styles.moreButton}
+                    testID="shop-show-more">
+                    <Text style={styles.link}>Show more</Text>
+                    <AppIcon name="chevronDown" color={colors.primaryInk} size={16} />
+                  </PressScale>
+                </View>
+              ) : loadingMore && count > 0 ? (
+                <View style={[styles.footer, styles.footerRow]} accessibilityLiveRegion="polite">
+                  <ActivityIndicator color={colors.primaryInk} />
+                  <Text style={styles.footerText}>Loading more products…</Text>
+                </View>
+              ) : count > 4 ? (
+                <View style={styles.footer}>
+                  <Text style={styles.footerText}>You’ve seen all {itemLabel(count)}</Text>
+                </View>
+              ) : undefined
+            }
+            onEndReached={() => {
+              if (scrollY.current > 0) {
+                loadNextPage();
+              }
+            }}
+            onEndReachedThreshold={0.6}
+            onScroll={onScroll}
+            scrollEventThrottle={32}
+            onLayout={(event) => {
+              viewport.current = event.nativeEvent.layout.height;
+            }}
+            onContentSizeChange={(_w, h) => {
+              if (h < stickyAt.current + viewport.current && depth > 0) {
+                scrollY.current = 0;
+                setDepth(0);
+              }
+            }}
+            contentContainerStyle={[
+              styles.listContent,
+              { paddingBottom: totalCount > 0 ? FLOATING_CART_CLEARANCE : 24 },
+            ]}
+            refreshControl={
+              liveEnabled ? (
+                <RefreshControl
+                  refreshing={refreshing || retrying}
+                  onRefresh={() => void handleRetry()}
+                  tintColor={colors.primaryInk}
+                  colors={[colors.primaryInk]}
+                />
+              ) : undefined
+            }
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            showsVerticalScrollIndicator={false}
+            initialNumToRender={6}
+            maxToRenderPerBatch={4}
+            windowSize={7}
+            updateCellsBatchingPeriod={50}
+            // Android + expo-image: clipping recycled cells can stick blank/wrong product images.
+            removeClippedSubviews={Platform.OS === 'android' ? false : true}
+            testID="shop-list"
+          />
+
+          <ShopStickyNav visible={stickyVisible}>
+            {subcategories.length > 0 ? (
+              <View style={styles.stickyRow}>
+                <PressScale
+                  accessibilityRole="button"
+                  accessibilityLabel="Show all categories"
+                  hitSlop={4}
+                  onPress={scrollToTop}
+                  style={styles.stickyHome}
+                  testID="shop-sticky-categories">
+                  <AppIcon name="categories" color={colors.primary} size={16} />
+                </PressScale>
+                <CategoryChipStrip
+                  items={subcategories}
+                  selectedId={selectedSubId}
+                  onSelect={(item) => selectSubcategory(item)}
+                  tone="onLight"
+                  accessibilityLabel={`Subcategories in ${categoryName}`}
+                  testIDPrefix="shop-sticky-sub-"
+                />
+              </View>
+            ) : showCategories ? (
+              <CategoryChipStrip
+                items={categories.map(({ id, name, isAll }) => ({ id, name, isAll, count: 0 }))}
+                selectedId={selectedCategoryId}
+                onSelect={(item) => selectCategory(item)}
+                tone="onLight"
+                accessibilityLabel="Categories"
+                contentStyle={styles.chipInset}
+                testIDPrefix="shop-sticky-"
+              />
+            ) : null}
+            {toolbar}
+          </ShopStickyNav>
+
+          {keyboardVisible || (searchFocused && Platform.OS !== 'web') ? null : (
+            <View pointerEvents="box-none" style={[styles.dock, { paddingHorizontal: gutter }]}>
+              <FloatingCartBar testID="shop-floating-cart" />
+              {depth > 1 ? (
+                <Reveal offset={10}>
+                  <PressScale
+                    accessibilityRole="button"
+                    accessibilityLabel="Back to top"
+                    hitSlop={4}
+                    pressedScale={0.9}
+                    onPress={scrollToTop}
+                    style={styles.toTop}
+                    testID="shop-back-to-top">
+                    <AppIcon name="arrowUp" color={colors.text} size={20} strokeWidth={2.2} />
+                  </PressScale>
+                </Reveal>
+              ) : null}
+            </View>
+          )}
+
+          {showSuggestions || showRecent ? (
+            <View style={styles.searchLayer} pointerEvents="box-none">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close search suggestions"
+                tabIndex={Platform.OS === 'web' ? -1 : undefined}
+                onPress={closeSearch}
+                style={styles.searchScrim}
+              />
+              <View style={[styles.searchPanel, { paddingHorizontal: gutter }]}>
+                {showSuggestions ? (
+                  <SearchSuggestions
+                    query={query}
+                    onPick={pickSuggestion}
+                    onSubmitAll={() => submitSearch(query)}
+                    submitAllTestID="shop-search-all"
+                  />
+                ) : (
+                  <Reveal offset={-8} style={styles.recent}>
+                    <RecentSearchChips
+                      queries={recentQueries}
+                      onSelect={submitSearch}
+                      onRemove={removeQuery}
+                      onClearAll={clearHistory}
+                    />
+                  </Reveal>
+                )}
+              </View>
+            </View>
           ) : null}
         </View>
-
-        {brandEmpty ? (
-          <View style={styles.emptyScreen} testID="shop-brand-empty">
-            <Text style={styles.emptyTitle}>No products available</Text>
-            <Text style={styles.emptyCopy}>
-              {brandDisplayName
-                ? `No loaded catalogue products match ${brandDisplayName}.`
-                : 'This brand could not be matched in the loaded catalogue.'}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Browse all of Shop"
-              onPress={() =>
-                router.setParams({
-                  brand: undefined,
-                  category: undefined,
-                  parent: undefined,
-                  sub: undefined,
-                  q: undefined,
-                  sort: undefined,
-                  filters: undefined,
-                })
-              }
-              style={({ pressed }) => [styles.clearInline, pressed && styles.pressed]}
-              testID="shop-browse-all-brand">
-              <Text style={styles.clearInlineLabel}>Browse Shop</Text>
-            </Pressable>
-          </View>
-        ) : categoryInvalid ? (
-          <View style={styles.emptyScreen} testID="shop-category-unavailable">
-            <Text style={styles.emptyTitle}>Category unavailable</Text>
-            <Text style={styles.emptyCopy}>
-              This category or subcategory could not be matched in the catalogue.
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Browse all of Shop"
-              onPress={() =>
-                router.setParams({
-                  category: undefined,
-                  parent: undefined,
-                  sub: undefined,
-                  brand: undefined,
-                  q: undefined,
-                  sort: undefined,
-                  filters: undefined,
-                })
-              }
-              style={({ pressed }) => [styles.clearInline, pressed && styles.pressed]}
-              testID="shop-browse-all">
-              <Text style={styles.clearInlineLabel}>Browse Shop</Text>
-            </Pressable>
-          </View>
-        ) : categoryEmpty ? (
-          <View style={styles.emptyScreen} testID="shop-category-empty">
-            <Text style={styles.emptyTitle}>No products available</Text>
-            <Text style={styles.emptyCopy}>
-              {title} has no matching products in the loaded catalogue.
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Browse all of Shop"
-              onPress={() =>
-                router.setParams({
-                  category: undefined,
-                  parent: undefined,
-                  sub: undefined,
-                  q: undefined,
-                  sort: undefined,
-                  filters: undefined,
-                })
-              }
-              style={({ pressed }) => [styles.clearInline, pressed && styles.pressed]}
-              testID="shop-browse-all-empty">
-              <Text style={styles.clearInlineLabel}>Browse Shop</Text>
-            </Pressable>
-          </View>
-        ) : !brandFilterActive && (shelves.length === 0 || !active) ? (
-          <View style={styles.emptyScreen}>
-            <Text style={styles.emptyTitle}>No products to show yet</Text>
-            <Text style={styles.emptyCopy}>The product list is empty. Nothing new was added in its place.</Text>
-          </View>
-        ) : (
-          <View style={styles.body}>
-            {!brandFilterActive && active ? (
-              <ScrollView
-                style={[styles.sidebar, { width: sidebarWidth }]}
-                contentContainerStyle={[styles.sidebarContent, { paddingBottom: 12 + keyboardOverlap }]}
-                showsVerticalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled">
-                {shelves.map((shelf) => (
-                  <ShelfButton
-                    key={shelf.id}
-                    shelf={shelf}
-                    selected={shelf.id === active.id}
-                    onPress={() => selectShelf(shelf.id)}
-                  />
-                ))}
-              </ScrollView>
-            ) : null}
-            <FlatList
-              ref={(node) => {
-                listRef.current = node;
-              }}
-              key={`${columns}-${cardWidth}-${brandFilterKey || 'shelf'}`}
-              style={[styles.list, { width: gridWidth }]}
-              data={products}
-              keyExtractor={(product) => product.id}
-              numColumns={columns}
-              columnWrapperStyle={columns > 1 ? styles.row : undefined}
-              renderItem={({ item }) => (
-                <View style={{ width: cardWidth }}>
-                  <ProductCard product={item} compact={cardWidth < 140} />
-                </View>
-              )}
-              ListHeaderComponent={
-                <View style={styles.sectionHead}>
-                  <Text style={styles.sectionTitle} testID="shop-item-count">
-                    {itemLabel(count)}
-                    {listing.hasActiveFilters
-                      ? ' match filters'
-                      : brandFilterActive
-                        ? ` from ${brandDisplayName}`
-                        : ` in ${active?.name ?? 'Shop'}`}
-                  </Text>
-                </View>
-              }
-              ListEmptyComponent={
-                <View style={styles.emptyBlock}>
-                  <Text style={styles.emptyList}>
-                    {needle.length > 0 || listing.hasActiveFilters
-                      ? 'No items match that search or filters.'
-                      : 'No items in this category yet.'}
-                  </Text>
-                  {listing.hasActiveFilters ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Clear filters"
-                      onPress={listing.clearFilters}
-                      style={({ pressed }) => [styles.clearInline, pressed && styles.pressed]}
-                      testID="shop-clear-filters">
-                      <Text style={styles.clearInlineLabel}>Clear filters</Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              }
-              contentContainerStyle={[
-                styles.listContent,
-                { paddingBottom: Math.max(insets.bottom, 16) + keyboardOverlap },
-              ]}
-              refreshControl={
-                liveEnabled ? (
-                  <RefreshControl
-                    refreshing={refreshing || retrying}
-                    onRefresh={() => void handleRetry()}
-                    tintColor={colors.primaryInk}
-                  />
-                ) : undefined
-              }
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-              initialNumToRender={8}
-              maxToRenderPerBatch={6}
-              windowSize={7}
-              extraData={`${listingShelfId ?? ''}|${needle}|${listing.sort}|${listing.activeFilterCount}`}
-              // Android + expo-image: clipping recycled cells can stick blank/wrong product images.
-              removeClippedSubviews={Platform.OS === 'android' ? false : true}
-            />
-          </View>
-        )}
       </View>
+
       <ProductFiltersSheet
         visible={listing.filtersOpen}
-        applied={listing.filters}
+        applied={filters}
         categories={categoryOptions}
-        pricePool={pool}
+        categoryTitle={categoryTitle}
+        subtitle={scopeName || 'All products'}
+        pricePool={pricePool}
         stockFilterSupported={listing.stockFilterSupported}
         previewCount={listing.previewCount}
-        onApply={listing.applyFilters}
+        onApply={applyFilters}
         onClose={listing.closeFilters}
       />
       <ProductSortSheet
@@ -703,25 +1052,6 @@ export default function ShopScreen() {
   );
 }
 
-function ShelfButton({ shelf, selected, onPress }: { shelf: ShopShelf; selected: boolean; onPress: () => void }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={shelf.name}
-      accessibilityState={{ selected }}
-      onPress={onPress}
-      style={({ pressed }) => [styles.shelf, selected && styles.shelfSelected, pressed && styles.pressed]}
-      testID={`shop-shelf-${shelf.id}`}>
-      <View style={[styles.shelfPlate, selected && styles.shelfPlateSelected]}>
-        <CatalogImage source={shelf.image} style={styles.shelfImage} contentFit="cover" />
-      </View>
-      <Text numberOfLines={2} maxFontSizeMultiplier={1.15} style={[styles.shelfLabel, selected && styles.shelfLabelSelected]}>
-        {shelf.name}
-      </Text>
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
@@ -730,188 +1060,130 @@ const styles = StyleSheet.create({
   },
   column: {
     flex: 1,
-    backgroundColor: colors.white,
-  },
-  chrome: {
-    paddingHorizontal: homeLayout.gutter,
-    paddingBottom: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-    backgroundColor: colors.white,
-    gap: 8,
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  menuButton: {
-    width: 40,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pressed: {
-    opacity: 0.72,
-  },
-  suggestions: {
-    marginTop: 8,
-    marginBottom: 0,
+    backgroundColor: colors.warmBackground,
   },
   body: {
     flex: 1,
-    flexDirection: 'row',
-  },
-  sidebar: {
-    flexGrow: 0,
-    backgroundColor: '#F3F4F6',
-    borderRightWidth: StyleSheet.hairlineWidth,
-    borderRightColor: '#E5E7EB',
-  },
-  sidebarContent: {
-    paddingTop: 8,
-    paddingBottom: 12,
-    gap: 4,
-  },
-  shelf: {
-    alignItems: 'center',
-    gap: 6,
-    marginHorizontal: 6,
-    paddingVertical: 10,
-    paddingHorizontal: 4,
-    borderRadius: 16,
-    minHeight: 44,
-  },
-  shelfSelected: {
-    backgroundColor: colors.white,
-    ...shadow.soft,
-  },
-  shelfPlate: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
-  },
-  shelfPlateSelected: {
-    borderWidth: 2,
-    borderColor: colors.primaryDark,
-  },
-  shelfImage: {
-    width: 52,
-    height: 52,
-  },
-  shelfLabel: {
-    fontFamily: fonts.medium,
-    fontSize: 10,
-    lineHeight: 12,
-    textAlign: 'center',
-    color: colors.textSecondary,
-  },
-  shelfLabelSelected: {
-    fontFamily: fonts.bold,
-    color: colors.primaryInk,
   },
   list: {
     flex: 1,
-    minWidth: 0,
-    backgroundColor: colors.white,
   },
   listContent: {
-    paddingBottom: 16,
     flexGrow: 1,
   },
-  row: {
+  cell: {
+    flexDirection: 'row',
+  },
+  spacer: {
+    height: 12,
+  },
+  controls: {
     gap: 10,
-    paddingHorizontal: 10,
-    marginBottom: 12,
+    paddingTop: 4,
   },
-  sectionHead: {
-    paddingHorizontal: 12,
-    paddingTop: 12,
-    paddingBottom: 10,
-    gap: 2,
+  chipInset: {
+    paddingLeft: homeLayout.gutter,
   },
-  sectionTitle: {
-    fontFamily: fonts.semibold,
-    fontSize: 14,
-    lineHeight: 18,
-    color: colors.text,
-  },
-  emptyBlock: {
-    paddingHorizontal: 16,
-    paddingTop: 28,
+  summary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 12,
-    alignItems: 'flex-start',
+    paddingTop: 14,
+    paddingBottom: 10,
   },
-  emptyList: {
-    fontFamily: fonts.medium,
-    fontSize: 14,
-    lineHeight: 20,
-    color: colors.textSecondary,
-  },
-  clearInline: {
-    minHeight: 40,
-    paddingHorizontal: 14,
-    borderRadius: 999,
-    backgroundColor: colors.cream,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.primaryDark,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  clearInlineLabel: {
-    fontFamily: fonts.semibold,
-    fontSize: 13,
-    lineHeight: 16,
-    color: colors.primaryInk,
-  },
-  emptyScreen: {
+  summaryText: {
     flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 28,
-    gap: 8,
-  },
-  emptyTitle: {
-    fontFamily: fonts.bold,
-    fontSize: 18,
-    lineHeight: 24,
-    color: colors.text,
-    textAlign: 'center',
-  },
-  emptyCopy: {
-    fontFamily: fonts.regular,
-    fontSize: 14,
-    lineHeight: 20,
-    color: colors.textSecondary,
-    textAlign: 'center',
-  },
-  statusCopy: {
-    marginHorizontal: 16,
-    marginTop: 20,
-    fontFamily: fonts.medium,
-    fontSize: 15,
-    lineHeight: 22,
-    color: colors.text,
-  },
-  retry: {
-    alignSelf: 'flex-start',
-    marginHorizontal: 16,
-    marginTop: 12,
-    minHeight: 40,
-    paddingHorizontal: 14,
-    borderRadius: 999,
-    backgroundColor: colors.cream,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.primaryDark,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  retryLabel: {
     fontFamily: fonts.semibold,
     fontSize: 13,
+    lineHeight: 18,
+    color: colors.textOnPrimaryMuted,
+  },
+  link: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    lineHeight: 18,
     color: colors.primaryInk,
+  },
+  footer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingVertical: 16,
+  },
+  footerRow: {
+    flexDirection: 'row',
+  },
+  footerText: {
+    fontFamily: fonts.medium,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.textSecondary,
+  },
+  moreButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 40,
+    paddingHorizontal: 18,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.primaryDark,
+    backgroundColor: colors.white,
+  },
+  stickyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingLeft: homeLayout.gutter,
+  },
+  stickyHome: {
+    width: control.chip,
+    height: control.chip,
+    borderRadius: control.chip / 2,
+    backgroundColor: colors.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dock: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 10,
+    zIndex: 20,
+  },
+  toTop: {
+    width: control.touch + 4,
+    height: control.touch + 4,
+    borderRadius: 24,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...shadow.fab,
+  },
+  searchLayer: {
+    ...StyleSheet.absoluteFill,
+    zIndex: 25,
+  },
+  searchScrim: {
+    ...StyleSheet.absoluteFill,
+    top: -radii.sheet,
+    backgroundColor: 'rgba(17, 24, 39, 0.32)',
+  },
+  searchPanel: {
+    paddingTop: 8,
+  },
+  recent: {
+    padding: 14,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
+    backgroundColor: colors.white,
   },
 });

@@ -1,18 +1,29 @@
+import Constants from 'expo-constants';
+
 import { API_BASE_URL } from '@/constants/api';
 
 /**
  * Google Places + Geocoding through OUR backend (server-side key).
  *
- * The Android Maps SDK key is restricted to "Android apps" + "Maps SDK for Android", so it cannot
- * call Places/Geocoding REST — and no REST-capable key may ship inside the APK. These routes are
- * therefore a PROPOSED backend contract: they are NOT on the live Help page yet.
+ * Routes exist on the local API. They require `GoogleMapsServerApiKey` in
+ * PhonebookApiProject AppSettings.Local.config (Geocoding + Places server key —
+ * never the Android Maps SDK key).
  *
- * Keep `MAPS_PROXY_AVAILABLE = false` until the backend team ships them (contract in
- * docs/maps-proxy-contract.md). While false, the app uses the on-device Android Geocoder for
- * coordinates→address and address→coordinates, plus the local catalogue; there is no
- * type-ahead Places autocomplete.
+ * Enable the client proxy only after that key is configured and verified:
+ *   EXPO_PUBLIC_MAPS_PROXY=on
  */
-export const MAPS_PROXY_AVAILABLE = false;
+function mapsProxyFlagEnabled(): boolean {
+  const fromEnv = (process.env.EXPO_PUBLIC_MAPS_PROXY ?? '').trim().toLowerCase();
+  if (['on', 'true', '1', 'yes'].includes(fromEnv)) {
+    return true;
+  }
+  const fromExtra = Boolean(
+    (Constants.expoConfig?.extra as { mapsProxyEnabled?: boolean } | undefined)?.mapsProxyEnabled,
+  );
+  return fromExtra;
+}
+
+export const MAPS_PROXY_AVAILABLE = mapsProxyFlagEnabled();
 
 export const MAPS_PROXY_API = {
   placesAutocomplete: `${API_BASE_URL}/api/values/PlacesAutocomplete`,

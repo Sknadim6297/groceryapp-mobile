@@ -145,8 +145,8 @@ export function PreviewSessionProvider({ children }: { children: ReactNode }) {
         ) {
           return false;
         }
-        const reasonIds = payload.reasonIds.filter(Boolean);
-        const itemIds = payload.itemIds.filter(Boolean);
+        const reasonIds = (payload.reasonIds ?? []).filter(Boolean);
+        const itemIds = (payload.itemIds ?? []).filter(Boolean);
         const photoUris = payload.photoUris.filter(Boolean).slice(0, 4);
         if (reasonIds.length === 0 || itemIds.length === 0 || photoUris.length === 0) {
           return false;

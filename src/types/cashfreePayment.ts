@@ -43,6 +43,8 @@ export type CashfreePaymentCreateRequest = {
   DeliveryCharge: number;
   DiscountAmount: number;
   TotalAmount: number;
+  /** Server-validated coupon code; discount is recalculated on the API. */
+  CouponCode?: string;
   DeliveryAddress: CashfreeDeliveryAddressModel;
   CartItems: CashfreeCartItemModel[];
 };

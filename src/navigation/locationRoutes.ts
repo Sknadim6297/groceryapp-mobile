@@ -14,6 +14,11 @@ export function addressesSelectHref(): Href {
   return locationRoutes.search;
 }
 
+/** Where the map picker's Change action leads: the full list of search, saved and recent places. */
+export function changePickedLocationHref(): Href {
+  return locationRoutes.search;
+}
+
 export function addressFormSelectHref(): Href {
   return { pathname: '/address-form', params: { mode: 'select' } };
 }

@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
-import { router, useLocalSearchParams } from 'expo-router';
+import { Redirect, router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -26,7 +26,7 @@ import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
-import { supportFaqById } from '@/data/supportFaq';
+import { accountRoutes } from '@/navigation/accountRoutes';
 import { profileRoutes } from '@/navigation/profileRoutes';
 import {
   activateDeviceSupportChatStore,
@@ -53,6 +53,9 @@ function firstParam(value: string | string[] | undefined) {
 }
 
 export default function SupportLiveChatScreen() {
+  if (!UI_PREVIEW_MODE) {
+    return <Redirect href={accountRoutes.complaints} />;
+  }
   return <SupportLiveChatBody />;
 }
 
@@ -64,7 +67,7 @@ function SupportLiveChatBody() {
   const { session, devSession } = useAuthSession();
   const params = useLocalSearchParams<{ faqId?: string | string[] }>();
   const faqIdParam = firstParam(params.faqId)?.trim() ?? '';
-  const faq = faqIdParam ? supportFaqById(faqIdParam) : undefined;
+  const faq = faqIdParam ? { id: faqIdParam, question: 'Help topic' } : undefined;
 
   const ownerKey = supportChatOwnerKey(
     session?.mobile

@@ -11,7 +11,7 @@ type PriceRangeDualSliderProps = {
   onChange: (low: number, high: number) => void;
 };
 
-const THUMB = 22;
+const THUMB = 26;
 
 /** Per-instance gesture bags kept off React state so pan handlers stay stable under the Compiler. */
 const handlerBags = new Map<symbol, HandlerBag>();
@@ -58,6 +58,7 @@ function createResponders(bag: HandlerBag): { low: PanResponderInstance; high: P
           startHigh: bag.values.high,
         };
       },
+      onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (_evt, gesture) => {
         const { boundMin: min, boundMax: max, onChange: emit } = bag.values;
         const track = Math.max(1, bag.width - THUMB);
@@ -158,12 +159,16 @@ export function PriceRangeDualSlider({
       />
       <View
         {...responders.low.panHandlers}
+        hitSlop={10}
         style={[styles.thumb, { left: lowLeft }]}
+        testID="filter-price-thumb-low"
         accessibilityLabel={`Minimum price ${low}`}
       />
       <View
         {...responders.high.panHandlers}
+        hitSlop={10}
         style={[styles.thumb, { left: highLeft }]}
+        testID="filter-price-thumb-high"
         accessibilityLabel={`Maximum price ${high}`}
       />
     </View>
@@ -173,18 +178,19 @@ export function PriceRangeDualSlider({
 const styles = StyleSheet.create({
   track: {
     height: THUMB,
+    marginVertical: 8,
     justifyContent: 'center',
   },
   rail: {
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.border,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.borderWarm,
   },
   active: {
     position: 'absolute',
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.primary,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.primaryDark,
   },
   thumb: {
     position: 'absolute',
@@ -192,8 +198,8 @@ const styles = StyleSheet.create({
     height: THUMB,
     borderRadius: THUMB / 2,
     backgroundColor: colors.white,
-    borderWidth: 2,
-    borderColor: colors.primaryInk,
+    borderWidth: 3,
+    borderColor: colors.ink,
     top: 0,
   },
 });

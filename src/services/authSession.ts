@@ -125,12 +125,16 @@ export function canEnterHome(session: AuthCredential | null): boolean {
 }
 
 export async function loadAuthSession(): Promise<AuthCredential | null> {
-  const raw = await store.read();
-  const session = parseStoredSession(raw);
-  if (raw && !session) {
-    await store.remove();
+  try {
+    const raw = await store.read();
+    const session = parseStoredSession(raw);
+    if (raw && !session) {
+      await store.remove();
+    }
+    return session;
+  } catch {
+    return null;
   }
-  return session;
 }
 
 export async function saveAuthSession(session: AuthCredential): Promise<boolean> {

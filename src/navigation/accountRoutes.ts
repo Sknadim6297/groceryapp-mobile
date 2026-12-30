@@ -17,3 +17,19 @@ export const accountRoutes = {
 export function complaintDetailsHref(id: string): Href {
   return { pathname: '/complaints/[id]', params: { id } };
 }
+
+export function complaintNewHref(params?: {
+  orderId?: string;
+  returnNumber?: string;
+  category?: string;
+  subject?: string;
+}): Href {
+  const clean: Record<string, string> = {};
+  if (params?.orderId?.trim()) clean.orderId = params.orderId.trim();
+  if (params?.returnNumber?.trim()) clean.returnNumber = params.returnNumber.trim();
+  if (params?.category?.trim()) clean.category = params.category.trim();
+  if (params?.subject?.trim()) clean.subject = params.subject.trim();
+  return Object.keys(clean).length > 0
+    ? { pathname: '/complaints/new', params: clean }
+    : accountRoutes.complaintNew;
+}

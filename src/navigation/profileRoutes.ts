@@ -16,7 +16,8 @@ export const profileRoutes = {
   /** FAQ Details — pass `{ id }` via `supportFaqDetailsHref`. */
   faqDetails: '/support/faq/[id]',
   /** Demo Live Chat — optional `faqId` via `supportChatHref`. */
-  liveChat: '/support/chat',
+  /** Production: ticket threads (demo chat only when `EXPO_PUBLIC_UI_PREVIEW` is set). */
+  liveChat: '/complaints',
   /** Demo payment preferences — separate from checkout `/payment`. */
   myPayment: '/my-payment',
 } as const;

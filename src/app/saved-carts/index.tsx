@@ -18,7 +18,7 @@ import { useToast } from '@/components/ui/AppToast';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { colors, fonts, homeLayout, radii, space } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions } from '@/context/CatalogContext';
 import { useMockCart } from '@/context/MockCartContext';
 import { useSavedCarts } from '@/context/SavedCartsContext';
 import { profileRoutes } from '@/navigation/profileRoutes';
@@ -28,7 +28,7 @@ import { revalidateSavedCartQuantities } from '@/utils/revalidateSavedCart';
 export default function SavedCartsScreen() {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
-  const { findProduct } = useCatalog();
+  const { findProduct } = useCatalogActions();
   const { quantities, totalCount, clearCart, setQuantity } = useMockCart();
   const { hydrated, carts, renameSavedCart, deleteSavedCart } = useSavedCarts();
   const [renamingId, setRenamingId] = useState<string | null>(null);

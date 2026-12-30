@@ -11,9 +11,23 @@ config.maxWorkers = 2;
 const shipPreviewUrls =
   process.env.EXPO_PUBLIC_UI_PREVIEW === 'ui-preview' || process.env.NODE_ENV !== 'production';
 
-const liveApiBase = (
-  process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || 'https://api.jeepci.com'
-).replace(/\/+$/, '');
+/** IIS Express registers http://localhost:54048 only; LAN hostnames on the same port return 503. */
+function resolveMetroApiProxyTarget() {
+  const base = (
+    process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || 'https://api.jeepci.com'
+  ).replace(/\/+$/, '');
+  try {
+    const url = new URL(base);
+    if (url.port === '54048' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
+      return `http://localhost:${url.port}`;
+    }
+  } catch {
+    // keep base
+  }
+  return base;
+}
+
+const liveApiBase = resolveMetroApiProxyTarget();
 const apiProxy = createProxyMiddleware({
   target: liveApiBase,
   changeOrigin: true,

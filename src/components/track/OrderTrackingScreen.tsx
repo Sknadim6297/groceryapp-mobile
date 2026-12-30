@@ -1,5 +1,5 @@
 import { StatusBar } from 'expo-status-bar';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useIsFocused, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Linking,
@@ -21,15 +21,21 @@ import { useToast } from '@/components/ui/AppToast';
 import { BRAND_NAME } from '@/constants/brand';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, radii } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { OrderSupportSection } from '@/components/support/OrderSupportSection';
+import { useAuthSession } from '@/context/AuthSessionContext';
+import { canEnterTemporaryUi } from '@/services/temporaryUiLogin';
+import { useCatalogActions } from '@/context/CatalogContext';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
+import { complaintNewHref } from '@/navigation/accountRoutes';
 import { readActiveOrder } from '@/data/activeOrder';
-import { buildTrackPanelTimeline, getDemoOrderTracking } from '@/data/demoOrderTracking';
+import { buildTrackPanelTimeline } from '@/data/demoOrderTracking';
+import { LIVE_RIDER_TRACKING_AVAILABLE } from '@/constants/tracking';
 import { resolveTrackingMapState } from '@/utils/trackingMapState';
 import { canCancelOrderStatus } from '@/data/orderCancelReasons';
 import { canReturnOrderStatus } from '@/data/orderReturnReasons';
 import { isDevOtpEnabled } from '@/services/devOtp';
 import { fetchOrderDetails, type RemoteOrderSummary } from '@/services/ordersApi';
+import { fetchOrderTracking, type LiveOrderTracking } from '@/services/orderTrackingApi';
 import type { CustomerOrder, OrderLine, SimulatedOrder } from '@/types/order';
 import type { TrackTimelineStep } from '@/types/orderTracking';
 import { formatRupee } from '@/utils/cartBill';
@@ -55,6 +61,8 @@ export function OrderTrackingScreen() {
   const { showToast } = useToast();
   const { id } = useLocalSearchParams<{ id?: string | string[] }>();
   const orderId = firstParam(id);
+  const { session } = useAuthSession();
+  const signedIn = canEnterTemporaryUi(session);
   const { findOrder, cancelOrder, requestReturn } = usePreviewSession();
   const [panelExpanded, setPanelExpanded] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -65,33 +73,44 @@ export function OrderTrackingScreen() {
   // Never substitute another order when the deep-linked id is missing/unknown.
   const sessionOrder = findOrder(orderId);
   const [remoteOrder, setRemoteOrder] = useState<RemoteOrderSummary | null>(null);
+  const [liveTracking, setLiveTracking] = useState<LiveOrderTracking | null>(null);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
 
   const cleanOrderId = orderId?.trim() ?? '';
-  const shouldFetchRemote = Boolean(cleanOrderId && !sessionOrder && !isDevOtpEnabled());
+  const shouldFetchRemote = Boolean(cleanOrderId && !isDevOtpEnabled() && !UI_PREVIEW_MODE);
+  const screenFocused = useIsFocused();
 
   useEffect(() => {
-    if (!shouldFetchRemote) {
+    if (!shouldFetchRemote || !cleanOrderId || !screenFocused) {
       return;
     }
     let active = true;
     const controller = new AbortController();
-    void Promise.resolve().then(() => {
+
+    const load = () => {
       if (!active) {
         return;
       }
       setRemoteLoading(true);
       setRemoteError(null);
-      return fetchOrderDetails(cleanOrderId, { signal: controller.signal })
-        .then((result) => {
+      void Promise.all([
+        fetchOrderDetails(cleanOrderId, { signal: controller.signal }),
+        fetchOrderTracking(cleanOrderId, { signal: controller.signal }),
+      ])
+        .then(([details, trackingResult]) => {
           if (!active || controller.signal.aborted) {
             return;
           }
-          if (result.kind === 'ready') {
-            setRemoteOrder(result.order);
-          } else if (result.kind === 'error') {
-            setRemoteError(result.message);
+          if (details.kind === 'ready') {
+            setRemoteOrder(details.order);
+          } else if (details.kind === 'error' || details.kind === 'not-found') {
+            if (!sessionOrder) {
+              setRemoteError(details.message);
+            }
+          }
+          if (trackingResult.kind === 'ready') {
+            setLiveTracking(trackingResult.tracking);
           }
         })
         .finally(() => {
@@ -99,30 +118,89 @@ export function OrderTrackingScreen() {
             setRemoteLoading(false);
           }
         });
-    });
+    };
+
+    load();
+    const poll = setInterval(load, 15_000);
     return () => {
       active = false;
       controller.abort();
+      clearInterval(poll);
     };
-  }, [cleanOrderId, shouldFetchRemote]);
+  }, [cleanOrderId, screenFocused, shouldFetchRemote, sessionOrder?.id]);
 
   const activeRemoteOrder = shouldFetchRemote ? remoteOrder : null;
-  const activeRemoteLoading = shouldFetchRemote && remoteLoading;
-  const activeRemoteError = shouldFetchRemote ? remoteError : null;
+  const activeRemoteLoading = shouldFetchRemote && remoteLoading && !sessionOrder && !remoteOrder;
+  const activeRemoteError = shouldFetchRemote && !sessionOrder && !remoteOrder ? remoteError : null;
   const liveState = sessionOrder || activeRemoteOrder ? null : readActiveOrder();
-  const order: CustomerOrder | null =
+  const baseOrder: CustomerOrder | null =
     sessionOrder ?? activeRemoteOrder ?? (liveState?.kind === 'ready' ? liveState.order : null);
-  const tracking = order ? getDemoOrderTracking(order) : null;
+
+  const order: CustomerOrder | null = useMemo(() => {
+    if (!baseOrder && !liveTracking) {
+      return null;
+    }
+    if (!baseOrder && liveTracking) {
+      return {
+        id: liveTracking.orderId,
+        status: liveTracking.status,
+        placedAtLabel: liveTracking.statusAt?.placed ?? '',
+        addressTitle: liveTracking.addressTitle ?? 'Delivery address',
+        addressLine: liveTracking.addressLine ?? '',
+        items: [],
+        deliveryCoordinates: liveTracking.deliveryLocation ?? undefined,
+        partner: liveTracking.partner
+          ? {
+              name: liveTracking.partner.name ?? 'Delivery partner',
+              phone: liveTracking.partner.phone,
+              status: liveTracking.partner.status ?? 'Delivery Partner',
+            }
+          : undefined,
+        statusAt: liveTracking.statusAt as CustomerOrder['statusAt'],
+        totalAmount: liveTracking.totalAmount,
+      };
+    }
+    if (!baseOrder) {
+      return null;
+    }
+    if (!liveTracking) {
+      return baseOrder;
+    }
+    return {
+      ...baseOrder,
+      status: liveTracking.status || baseOrder.status,
+      deliveryCoordinates:
+        liveTracking.deliveryLocation ?? baseOrder.deliveryCoordinates,
+      addressTitle: liveTracking.addressTitle || baseOrder.addressTitle,
+      addressLine: liveTracking.addressLine || baseOrder.addressLine,
+      partner: liveTracking.partner
+        ? {
+            name: liveTracking.partner.name ?? baseOrder.partner?.name ?? 'Delivery partner',
+            phone: liveTracking.partner.phone ?? baseOrder.partner?.phone,
+            status:
+              liveTracking.partner.status ??
+              baseOrder.partner?.status ??
+              'Delivery Partner',
+          }
+        : baseOrder.partner,
+      statusAt: {
+        ...(baseOrder.statusAt ?? {}),
+        ...(liveTracking.statusAt as CustomerOrder['statusAt']),
+      },
+      totalAmount: liveTracking.totalAmount ?? baseOrder.totalAmount,
+    };
+  }, [baseOrder, liveTracking]);
+
+  const isTrackable = Boolean(order && order.status !== 'cancelled' && order.status !== 'delivered');
   const timeline = useMemo(() => (order ? buildTrackPanelTimeline(order) : []), [order]);
-  // Real map: saved delivery pin only. Rider marker needs a backend rider-location API
-  // (not available yet — see LIVE_RIDER_TRACKING_AVAILABLE), so `liveRider` stays null.
   const mapState = useMemo(
     () =>
       resolveTrackingMapState({
         order: order ?? { status: 'placed', deliveryCoordinates: undefined },
-        liveRider: null,
+        liveRider: liveTracking?.riderLocation ?? null,
+        liveRiderEnabled: LIVE_RIDER_TRACKING_AVAILABLE,
       }),
-    [order],
+    [order, liveTracking],
   );
   const canCancel = Boolean(UI_PREVIEW_MODE && sessionOrder && order && canCancelOrderStatus(order.status));
   const canReturn = Boolean(
@@ -139,7 +217,7 @@ export function OrderTrackingScreen() {
     <View style={styles.screen} testID="track-order-screen">
       <StatusBar style="dark" />
 
-      {!order || !tracking ? (
+      {!order || !isTrackable ? (
         <>
           <FloatingTrackHeader topInset={insets.top} />
           <EmptyTracking
@@ -150,11 +228,15 @@ export function OrderTrackingScreen() {
                 ? 'Looking up the current order…'
                 : activeRemoteError
                   ? activeRemoteError
-                  : liveState?.kind === 'error'
-                    ? liveState.message
-                    : liveState?.kind === 'loading'
-                      ? 'Looking up the current order.'
-                      : undefined
+                  : order?.status === 'delivered'
+                    ? 'This order was delivered. Open order details for the receipt.'
+                    : order?.status === 'cancelled'
+                      ? 'This order was cancelled.'
+                      : liveState?.kind === 'error'
+                        ? liveState.message
+                        : liveState?.kind === 'loading'
+                          ? 'Looking up the current order.'
+                          : undefined
             }
           />
         </>
@@ -194,7 +276,8 @@ export function OrderTrackingScreen() {
 
               <PartnerRow
                 order={order}
-                onChat={() => router.push('/support/chat')}
+                showOrderHelp={signedIn}
+                onOrderHelp={() => router.push(complaintNewHref({ orderId: order.id }))}
                 onCall={() => {
                   const phone = order.partner?.phone?.trim();
                   if (!phone) {
@@ -273,8 +356,17 @@ export function OrderTrackingScreen() {
                     </Pressable>
                   ) : null}
 
+                  {signedIn ? <OrderSupportSection orderId={order.id} compact /> : null}
+
+                  {!UI_PREVIEW_MODE && liveTracking?.liveTracking === false ? (
+                    <Text style={styles.demoFootnote}>
+                      Live rider GPS appears after the assigned driver shares location.
+                    </Text>
+                  ) : null}
                   {UI_PREVIEW_MODE ? (
-                    <Text style={styles.demoFootnote}>{tracking.demoNotice}</Text>
+                    <Text style={styles.demoFootnote}>
+                      Demo tracking — status and ETA are illustrative.
+                    </Text>
                   ) : null}
                 </>
               ) : (
@@ -383,11 +475,13 @@ function EtaBlock({ order, compact }: { order: CustomerOrder; compact: boolean }
 
 function PartnerRow({
   order,
-  onChat,
+  showOrderHelp,
+  onOrderHelp,
   onCall,
 }: {
   order: CustomerOrder;
-  onChat: () => void;
+  showOrderHelp: boolean;
+  onOrderHelp: () => void;
   onCall: () => void;
 }) {
   const name = order.partner?.name?.trim();
@@ -416,14 +510,16 @@ function PartnerRow({
           {order.partner?.status?.trim() || 'Delivery Partner'}
         </Text>
       </View>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Chat with support about this order"
-        onPress={onChat}
-        style={({ pressed }) => [styles.actionBtn, styles.chatBtn, pressed && styles.pressed]}
-        testID="track-chat">
-        <AppIcon name="chat" color={colors.white} size={18} />
-      </Pressable>
+      {showOrderHelp ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Get help with this order"
+          onPress={onOrderHelp}
+          style={({ pressed }) => [styles.actionBtn, styles.chatBtn, pressed && styles.pressed]}
+          testID="track-order-help">
+          <AppIcon name="help" color={colors.white} size={18} />
+        </Pressable>
+      ) : null}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={phoneReady ? 'Call delivery partner' : 'Delivery partner phone unavailable'}
@@ -512,7 +608,7 @@ function OrderDetailsBlock({ order, compact }: { order: CustomerOrder; compact: 
 }
 
 function OrderLineCard({ item }: { item: OrderLine }) {
-  const { findProduct } = useCatalog();
+  const { findProduct } = useCatalogActions();
   const product = findProduct(item.id);
   const discount =
     product?.discountLabel?.trim() ||
@@ -524,7 +620,7 @@ function OrderLineCard({ item }: { item: OrderLine }) {
     <View style={styles.lineCard}>
       <View style={styles.lineThumb}>
         {product ? (
-          <CatalogImage source={product.image} style={styles.lineThumbImage} contentFit="cover" />
+          <CatalogImage source={product.image} style={styles.lineThumbImage} contentFit="contain" framed inset={3} />
         ) : (
           <View style={styles.lineThumbFallback}>
             <AppIcon name="bag" color={colors.textSecondary} size={18} />

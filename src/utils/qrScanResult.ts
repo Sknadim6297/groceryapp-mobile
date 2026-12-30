@@ -100,8 +100,8 @@ export function parseQrPayload(rawInput: string): ParsedQrResult {
     return {
       raw,
       kind: 'coupons',
-      title: 'Promocode',
-      detail: 'Open the Promocode screen to view demo offers.',
+      title: 'Coupon Code',
+      detail: 'Open the Coupon Code screen to view offers.',
       href: '/coupons',
       canNavigate: true,
     };
@@ -158,8 +158,8 @@ function parseInternalPath(pathWithQuery: string): ParsedQrResult | null {
     return {
       raw: pathWithQuery,
       kind: 'coupons',
-      title: 'Promocode',
-      detail: 'Open the Promocode screen.',
+      title: 'Coupon Code',
+      detail: 'Open the Coupon Code screen.',
       href: '/coupons',
       canNavigate: true,
     };

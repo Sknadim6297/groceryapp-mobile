@@ -10,12 +10,13 @@ import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { BRAND_NAME } from '@/constants/brand';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions, useCatalogData } from '@/context/CatalogContext';
 import { DEMO_STORES } from '@/data/demoStores';
 
 export default function StoresScreen() {
   const insets = useSafeAreaInsets();
-  const { liveEnabled, products } = useCatalog();
+  const { products } = useCatalogData();
+  const { liveEnabled } = useCatalogActions();
 
   if (!UI_PREVIEW_MODE) {
     return (

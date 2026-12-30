@@ -18,11 +18,32 @@ export function resolveNotificationRoute(notification: DemoNotification): Resolv
       return { kind: 'href', href: { pathname: '/product/[id]', params: { id: product.id } } };
     }
     case 'order': {
-      const order = findDemoSeedOrder(notification.destination.orderId);
-      if (!order) {
+      const orderId = notification.destination.orderId?.trim();
+      if (!orderId) {
         return { kind: 'details' };
       }
-      return { kind: 'href', href: { pathname: '/order/[id]', params: { id: order.id } } };
+      // Live inbox rows navigate by order id; demo mode still validates seed fixtures.
+      const order = findDemoSeedOrder(orderId);
+      if (!order && orderId.toUpperCase().startsWith('DEMO')) {
+        return { kind: 'details' };
+      }
+      return { kind: 'href', href: { pathname: '/order/[id]', params: { id: orderId } } };
+    }
+    case 'support_ticket': {
+      const ticketNumber = notification.destination.ticketNumber?.trim();
+      if (!ticketNumber) return { kind: 'details' };
+      return {
+        kind: 'href',
+        href: { pathname: '/complaints/[id]', params: { id: ticketNumber } },
+      };
+    }
+    case 'return': {
+      const returnNumber = notification.destination.returnNumber?.trim();
+      if (!returnNumber) return { kind: 'details' };
+      return {
+        kind: 'href',
+        href: { pathname: '/returns', params: { openReturn: returnNumber } },
+      };
     }
     case 'coupons':
       return { kind: 'href', href: '/coupons' };

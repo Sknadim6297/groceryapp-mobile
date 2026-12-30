@@ -40,8 +40,11 @@ import {
   MessageCircle,
   Minus,
   Package,
+  ArrowUp,
   Paperclip,
+  Pause,
   Pencil,
+  Play,
   Percent,
   Phone,
   Plug,
@@ -166,6 +169,9 @@ const icons = {
   send: SendHorizontal,
   info: Info,
   logout: LogOut,
+  arrowUp: ArrowUp,
+  pause: Pause,
+  play: Play,
 } as const satisfies Record<string, LucideIcon>;
 
 export type AppIconName = keyof typeof icons;

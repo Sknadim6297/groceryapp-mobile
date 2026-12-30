@@ -2,10 +2,10 @@ import { router } from 'expo-router';
 import { useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { CatalogImage } from '@/components/home/CatalogImage';
+import { CatalogImage, CATALOG_IMAGE_INSET, CATALOG_IMAGE_INSET_COMPACT } from '@/components/home/CatalogImage';
 import { AnimatedPressable } from '@/components/ui/AnimatedPressable';
 import { colors, fonts, radii, shadow, space } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogData } from '@/context/CatalogContext';
 import { resolveParentIdForCategory } from '@/data/subcategoryCatalog';
 import type { Category } from '@/types/category';
 import { hapticSelection } from '@/utils/haptics';
@@ -18,7 +18,7 @@ type CategoryCardProps = {
 };
 
 export function CategoryCard({ category, compact, largeImage = false }: CategoryCardProps) {
-  const { liveEnabled, products } = useCatalog();
+  const { liveEnabled, products } = useCatalogData();
   const liveTree = useMemo(
     () => (liveEnabled ? deriveLiveCategoryTree(products) : []),
     [liveEnabled, products],
@@ -58,7 +58,15 @@ export function CategoryCard({ category, compact, largeImage = false }: Category
       style={[styles.card, compact && styles.cardCompact]}
       testID={`category-${category.id}`}>
       <View style={largeImage ? styles.frameLarge : [styles.frame, compact && styles.frameCompact]}>
-        <CatalogImage source={category.image} label={category.name} style={styles.imageFill} />
+        <CatalogImage
+          source={category.image}
+          label={category.name}
+          style={styles.imageFill}
+          contentFit="contain"
+          framed
+          inset={compact ? CATALOG_IMAGE_INSET_COMPACT : CATALOG_IMAGE_INSET}
+          identityKey={category.id}
+        />
       </View>
       <Text numberOfLines={2} maxFontSizeMultiplier={1.15} style={[styles.label, compact && styles.labelCompact]}>
         {category.name}
@@ -70,7 +78,9 @@ export function CategoryCard({ category, compact, largeImage = false }: Category
 const styles = StyleSheet.create({
   card: {
     backgroundColor: colors.white,
-    borderRadius: radii.md,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
     alignItems: 'stretch',
     paddingHorizontal: space.sm,
     paddingTop: space.sm,
@@ -86,13 +96,24 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     width: '78%',
     aspectRatio: 1,
+    borderRadius: radii.sm,
+    overflow: 'hidden',
+    backgroundColor: colors.white,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
   },
   frameCompact: {
     width: '72%',
+    borderRadius: 8,
   },
   frameLarge: {
     width: '100%',
     aspectRatio: 1,
+    borderRadius: radii.sm,
+    overflow: 'hidden',
+    backgroundColor: colors.white,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
   },
   imageFill: {
     width: '100%',

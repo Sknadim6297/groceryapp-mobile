@@ -18,6 +18,7 @@ export type RemoteOrderSummary = Omit<CustomerOrder, 'items'> & {
   subtotal?: number;
   deliveryCharge?: number;
   discountAmount?: number;
+  couponCode?: string;
   rawStatus?: string;
 };
 
@@ -116,15 +117,29 @@ function formatPlacedAtLabel(raw: string | null): string {
     return 'Date unavailable';
   }
   const trimmed = raw.trim();
-  const parsed = Date.parse(trimmed);
+  // SQL-style "yyyy-MM-dd HH:mm:ss" without timezone — parse as local wall clock.
+  const sqlLocal = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
+  let parsed = Date.parse(trimmed);
+  if (sqlLocal) {
+    parsed = new Date(
+      Number(sqlLocal[1]),
+      Number(sqlLocal[2]) - 1,
+      Number(sqlLocal[3]),
+      Number(sqlLocal[4]),
+      Number(sqlLocal[5]),
+      Number(sqlLocal[6] ?? '0'),
+    ).getTime();
+  }
   if (Number.isNaN(parsed) || /^\d+$/.test(trimmed)) {
     return trimmed;
   }
   try {
-    return new Date(parsed).toLocaleDateString('en-IN', {
+    return new Date(parsed).toLocaleString('en-IN', {
       day: '2-digit',
       month: 'short',
       year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
     });
   } catch {
     return trimmed;
@@ -284,6 +299,8 @@ function mapOrderRecord(
   const placedRaw = textField(
     record.OrderDate,
     record.orderDate,
+    record.CreatedDate,
+    record.createdDate,
     record.CreatedAt,
     record.createdAt,
     record.PlacedAt,
@@ -319,6 +336,7 @@ function mapOrderRecord(
     record.Discount,
     record.discount,
   );
+  const couponCode = textField(record.CouponCode, record.couponCode, record.Coupon, record.coupon);
   const totalAmount = numberField(
     record.TotalAmount,
     record.totalAmount,
@@ -349,16 +367,20 @@ function mapOrderRecord(
     record.Remarks,
     record.remarks,
   );
+  // Never surface raw server status codes to customers.
+  const customerStatusDetail =
+    statusDetail && !/^server status:/i.test(statusDetail) ? statusDetail : undefined;
 
   return {
     id,
     placedAtLabel: formatPlacedAtLabel(placedRaw),
     status,
-    ...(statusDetail ? { statusDetail } : rawStatus ? { statusDetail: `Server status: ${rawStatus}` } : {}),
+    ...(customerStatusDetail ? { statusDetail: customerStatusDetail } : {}),
     ...(totalAmount != null ? { totalAmount } : {}),
     ...(subtotal != null ? { subtotal } : {}),
     ...(deliveryCharge != null ? { deliveryCharge } : {}),
     ...(discountAmount != null ? { discountAmount } : {}),
+    ...(couponCode ? { couponCode } : {}),
     ...(itemCount != null ? { itemCount } : {}),
     ...(paymentLabel ? { paymentLabel } : {}),
     ...(rawStatus ? { rawStatus } : {}),

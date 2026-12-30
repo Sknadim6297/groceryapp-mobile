@@ -30,7 +30,9 @@ export function resolveTrackingMapState(input: {
   if (riderLive) {
     caption = 'Live rider location';
   } else if (delivery) {
-    caption = 'Delivery location · live rider tracking is not available yet';
+    caption = enabled
+      ? 'Delivery location · waiting for live rider GPS'
+      : 'Delivery location · live rider tracking is not available yet';
   } else {
     caption = 'Delivery pin not saved for this order';
   }

@@ -8,7 +8,7 @@ import {
   sortProductReviews,
 } from '@/data/productReviews';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions } from '@/context/CatalogContext';
 import {
   activateDeviceProductReviewStore,
   createDeviceReviewId,
@@ -38,7 +38,7 @@ type ProductReviewsContextValue = {
 const ProductReviewsContext = createContext<ProductReviewsContextValue | null>(null);
 
 export function ProductReviewsProvider({ children }: { children: ReactNode }) {
-  const { findProduct } = useCatalog();
+  const { findProduct } = useCatalogActions();
   const [hydrated, setHydrated] = useState(false);
   const [deviceReviews, setDeviceReviews] = useState<ProductReview[]>([]);
   const [votes, setVotes] = useState<VoteMap>({});

@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions, useCatalogData } from '@/context/CatalogContext';
 import { useMockCart } from '@/context/MockCartContext';
 import type { DemoProduct } from '@/types/catalog';
 
@@ -44,7 +44,8 @@ export function useResolvedCartLines(): {
   catalogReady: boolean;
 } {
   const { quantities } = useMockCart();
-  const { findProduct, hydrated, liveEnabled, initialLoading, products } = useCatalog();
+  const { hydrated, initialLoading, products } = useCatalogData();
+  const { findProduct, liveEnabled } = useCatalogActions();
 
   return useMemo(() => {
     const catalogReady = !liveEnabled || (hydrated && !initialLoading) || products.length > 0;
@@ -66,7 +67,8 @@ export function useCheckoutLines(): {
   isBuyNow: boolean;
 } {
   const { checkoutQuantities, checkoutMode, isBuyNow } = useMockCart();
-  const { findProduct, hydrated, liveEnabled, initialLoading, products } = useCatalog();
+  const { hydrated, initialLoading, products } = useCatalogData();
+  const { findProduct, liveEnabled } = useCatalogActions();
 
   return useMemo(() => {
     const catalogReady = !liveEnabled || (hydrated && !initialLoading) || products.length > 0;

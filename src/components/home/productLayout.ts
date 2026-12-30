@@ -33,10 +33,8 @@ export function productCardWidth(
   return Math.floor((available - gap * (safeColumns - 1)) / safeColumns);
 }
 
-/** Horizontal shelf uses the same two-across width as the home grid. */
+/** Horizontal shelf shows about two cards plus a peek of the next, hinting that it scrolls. */
 export function shelfCardWidth(windowWidth: number): number {
-  const pad = homeLayout.gutter * 2;
-  const gap = 10;
-  const columns = productColumns(windowWidth, PRODUCT_ROW_COLUMNS, pad, gap);
-  return productCardWidth(windowWidth, columns, pad, gap);
+  const available = homeContentWidth(windowWidth) - homeLayout.gutter;
+  return Math.max(PRODUCT_CARD_MIN, Math.min(168, Math.floor(available / 2.3)));
 }

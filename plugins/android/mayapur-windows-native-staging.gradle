@@ -1,0 +1,138 @@
+// MAYAPUR_WINDOWS_NATIVE_STAGING
+// Short-path CMake/Ninja build staging for Windows (MAX_PATH / LongPathsEnabled=0).
+// Applied from android/build.gradle and re-applied on prebuild via Expo config plugin.
+
+def mayapurIsWindows = System.properties['os.name'].toLowerCase().contains('windows')
+
+def mayapurStagingEnabled = (findProperty('mayapur.windowsNativeStagingEnabled') ?: (mayapurIsWindows ? 'true' : 'false'))
+        .toString()
+        .toLowerCase() in ['true', '1', 'yes', 'on']
+
+if (!mayapurStagingEnabled) {
+    logger.lifecycle('[mayapur-native] Windows native build staging is disabled')
+    return
+}
+
+def mayapurStagingRoot = (findProperty('mayapur.nativeStagingRoot') ?: 'C:/Users/USER3')
+        .toString()
+        .replace('\\', '/')
+
+/**
+ * Modules that compile native C++ in this app. Preserve Worklets / Reanimated staging paths.
+ * `buildDir` is relocated under mb-out only for these projects so codegen JNI paths stay short.
+ */
+def mayapurExplicitStagingDirs = [
+        'app'                          : "${mayapurStagingRoot}/mb-app",
+        'react-native-worklets'        : "${mayapurStagingRoot}/mb-wk",
+        'react-native-reanimated'      : "${mayapurStagingRoot}/mb-ra",
+        'react-native-gesture-handler' : "${mayapurStagingRoot}/mb-rngh",
+        'react-native-screens'         : "${mayapurStagingRoot}/mb-rnscreens",
+        'expo-modules-core'            : "${mayapurStagingRoot}/mb-expo",
+]
+
+def mayapurShortBuildRoot = new File(mayapurStagingRoot, 'mb-out')
+
+/** Optional junction root so RN autolinking CMake sees shorter source paths (see docs/android-windows-native-build.md). */
+def mayapurShortProjectRoot = (findProperty('mayapur.shortProjectRoot') ?: '').toString().trim().replace('\\', '/')
+
+static def mayapurPatchAutolinkingCmakeFiles(Project appProject, String shortRoot, String longRoot) {
+    if (!shortRoot || !longRoot || shortRoot == longRoot) {
+        return
+    }
+    def cmakeDir = new File(appProject.buildDir, 'generated/autolinking/src/main/jni')
+    if (!cmakeDir.isDirectory()) {
+        return
+    }
+    def longVariants = [longRoot, longRoot.replace('/', '\\\\')].unique()
+    cmakeDir.eachFileMatch(~/.*\.cmake$/) { File cmakeFile ->
+        def text = cmakeFile.getText('UTF-8')
+        def patched = text
+        longVariants.each { variant ->
+            patched = patched.replace(variant, shortRoot)
+        }
+        if (patched != text) {
+            cmakeFile.write(patched, 'UTF-8')
+            appProject.logger.lifecycle("[mayapur-native] Patched CMake paths in ${cmakeFile.name}")
+        }
+    }
+}
+
+static def mayapurResolveLongProjectRoot(Project appProject) {
+    def parent = appProject.rootProject.projectDir.parentFile
+    if (parent == null) {
+        return ''
+    }
+    try {
+        return parent.canonicalFile.absolutePath.replace('\\', '/')
+    } catch (Throwable ignored) {
+        return parent.absolutePath.replace('\\', '/')
+    }
+}
+
+static def mayapurApplyStaging(Object androidExt, File stagingDir) {
+    if (!stagingDir.exists()) {
+        stagingDir.mkdirs()
+    }
+    androidExt.externalNativeBuild {
+        cmake {
+            buildStagingDirectory stagingDir
+        }
+    }
+}
+
+static def mayapurEnsureObjectPathMax(Object androidExt) {
+    try {
+        androidExt.defaultConfig.externalNativeBuild.cmake.arguments.add('-DCMAKE_OBJECT_PATH_MAX=128')
+    } catch (Throwable ignored) {
+    }
+    try {
+        androidExt.buildTypes.all { buildType ->
+            buildType.externalNativeBuild.cmake.arguments.add('-DCMAKE_OBJECT_PATH_MAX=128')
+        }
+    } catch (Throwable ignored) {
+    }
+}
+
+def mayapurConfigureNativeStaging = { Project subproject ->
+    if (subproject == subproject.rootProject) {
+        return
+    }
+    def stagingPath = mayapurExplicitStagingDirs[subproject.name]
+    if (stagingPath == null) {
+        return
+    }
+
+    def shortBuild = new File(mayapurShortBuildRoot, subproject.name)
+    if (!shortBuild.exists()) {
+        shortBuild.mkdirs()
+    }
+    subproject.buildDir = shortBuild
+
+    subproject.afterEvaluate {
+        def androidExt = subproject.extensions.findByName('android')
+        if (androidExt == null) {
+            return
+        }
+        mayapurEnsureObjectPathMax(androidExt)
+        def stagingDir = new File(stagingPath)
+        mayapurApplyStaging(androidExt, stagingDir)
+        logger.lifecycle("[mayapur-native] ${subproject.path} buildDir=${shortBuild.absolutePath} cmake=${stagingDir.absolutePath}")
+    }
+}
+
+def mayapurWireCmakePathPatch = { Project subproject ->
+    if (subproject.name != 'app' || !mayapurShortProjectRoot) {
+        return
+    }
+    subproject.afterEvaluate {
+        def longRoot = mayapurResolveLongProjectRoot(subproject)
+        subproject.tasks.matching { it.name.contains('CMake') && (it.name.startsWith('configure') || it.name.startsWith('build')) }.configureEach { task ->
+            task.doFirst {
+                mayapurPatchAutolinkingCmakeFiles(subproject, mayapurShortProjectRoot, longRoot)
+            }
+        }
+    }
+}
+
+gradle.beforeProject(mayapurConfigureNativeStaging)
+gradle.beforeProject(mayapurWireCmakePathPatch)

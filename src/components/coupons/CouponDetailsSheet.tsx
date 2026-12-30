@@ -13,6 +13,7 @@ type CouponDetailsSheetProps = {
   collected: boolean;
   expired: boolean;
   applied: boolean;
+  liveMode?: boolean;
   onClose: () => void;
   onCollect: () => void;
   onApply: () => void;
@@ -24,6 +25,7 @@ export function CouponDetailsSheet({
   collected,
   expired,
   applied,
+  liveMode = false,
   onClose,
   onCollect,
   onApply,
@@ -62,7 +64,7 @@ export function CouponDetailsSheet({
 
           {coupon ? (
             <>
-              <Text style={styles.demoPill}>Demo / Preview — not a live offer</Text>
+              {liveMode ? null : <Text style={styles.demoPill}>Demo / Preview — not a live offer</Text>}
               <Text style={styles.couponTitle}>{coupon.title}</Text>
               <Text style={styles.badge}>{formatDiscountBadge(coupon).replace('\n', ' ')}</Text>
 
@@ -73,7 +75,20 @@ export function CouponDetailsSheet({
                 <DetailRow label="Maximum discount" value={formatRupee(coupon.maxDiscount)} />
               ) : null}
               <DetailRow label="Expiry" value={coupon.expiresAtLabel} />
-              <DetailRow label="Status" value={expired ? 'Expired' : collected ? 'Collected' : 'Available'} />
+              <DetailRow
+                label="Status"
+                value={
+                  expired
+                    ? 'Expired'
+                    : applied
+                      ? 'Applied'
+                      : liveMode
+                        ? 'Available'
+                        : collected
+                          ? 'Collected'
+                          : 'Available'
+                }
+              />
 
               <Text style={styles.termsHeading}>Terms</Text>
               <Text style={styles.terms}>{coupon.terms}</Text>
@@ -90,7 +105,18 @@ export function CouponDetailsSheet({
                   <Text style={styles.secondaryLabel}>Copy Code</Text>
                 </Pressable>
 
-                {!expired && !collected ? (
+                {liveMode && !expired ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={applied ? 'Remove coupon' : 'Apply coupon'}
+                    onPress={onApply}
+                    style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+                    testID="coupon-details-apply">
+                    <Text style={styles.primaryLabel}>{applied ? 'Remove' : 'Apply'}</Text>
+                  </Pressable>
+                ) : null}
+
+                {!liveMode && !expired && !collected ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Collect coupon"
@@ -101,7 +127,7 @@ export function CouponDetailsSheet({
                   </Pressable>
                 ) : null}
 
-                {!expired && collected ? (
+                {!liveMode && !expired && collected ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={applied ? 'Remove from preview checkout' : 'Apply to preview checkout'}

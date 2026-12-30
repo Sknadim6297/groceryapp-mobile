@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -18,16 +18,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AnimatedPressable } from '@/components/ui/AnimatedPressable';
 import { AppIcon, type AppIconName } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { LoadingSkeleton } from '@/components/ui/LoadingSkeleton';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
+import { supportFaqDetailsHref, type SupportFaqItem } from '@/data/supportFaq';
 import {
-  featuredSupportFaqs,
-  SUPPORT_CATEGORIES,
-  SUPPORT_FAQS,
-  supportFaqDetailsHref,
-  type SupportCategory,
-  type SupportFaqItem,
-} from '@/data/supportFaq';
+  featuredFaqs,
+  fetchSupportCategories,
+  fetchSupportFaqs,
+  fetchSupportSettings,
+} from '@/services/supportApi';
+import type { SupportContactSettings, SupportFaqCategory } from '@/types/supportFaq';
+import * as Linking from 'expo-linking';
 import { accountRoutes } from '@/navigation/accountRoutes';
 import { profileRoutes } from '@/navigation/profileRoutes';
 import { contentColumnWidth } from '@/utils/contentWidth';
@@ -35,9 +38,10 @@ import { filterSupportFaqs } from '@/utils/supportFaqSearch';
 import { hapticSelection } from '@/utils/haptics';
 import { supportChatHref } from '@/utils/supportChat';
 
-type CategoryFilter = SupportCategory | 'all';
+type CategoryFilter = string | 'all';
 
 const INITIAL_FAQ_COUNT = 4;
+const SHOW_SUPPORT_CHAT_PREVIEW = UI_PREVIEW_MODE;
 
 export default function HelpScreen() {
   const insets = useSafeAreaInsets();
@@ -48,28 +52,76 @@ export default function HelpScreen() {
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [showAllFaqs, setShowAllFaqs] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [settings, setSettings] = useState<SupportContactSettings | null>(null);
+  const [categories, setCategories] = useState<SupportFaqCategory[]>([]);
+  const [faqs, setFaqs] = useState<SupportFaqItem[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const [settingsRow, categoryRows, faqRows] = await Promise.all([
+          fetchSupportSettings(),
+          fetchSupportCategories(),
+          fetchSupportFaqs(),
+        ]);
+        if (cancelled) return;
+        setSettings(settingsRow);
+        setCategories(categoryRows);
+        setFaqs(faqRows);
+        if (categoryRows.length === 0 && faqRows.length === 0) {
+          setLoadError('Help topics are not available yet. Please try again later.');
+        }
+      } catch {
+        if (!cancelled) setLoadError('Could not load Help Center. Check your connection and try again.');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   function openLiveChat() {
     void hapticSelection();
-    router.push(supportChatHref());
+    router.push(SHOW_SUPPORT_CHAT_PREVIEW ? supportChatHref() : accountRoutes.complaints);
+  }
+
+  function openContact(target: 'phone' | 'email' | 'whatsApp') {
+    if (!settings) return;
+    const value =
+      target === 'phone' ? settings.phone : target === 'email' ? settings.email : settings.whatsApp;
+    if (!value) return;
+    const url =
+      target === 'email'
+        ? `mailto:${value}`
+        : target === 'whatsApp'
+          ? `https://wa.me/${value.replace(/\D/g, '')}`
+          : `tel:${value}`;
+    void Linking.openURL(url);
   }
 
   const searching = query.trim().length > 0 || category !== 'all';
   const filtered = useMemo(
-    () => filterSupportFaqs(SUPPORT_FAQS, { query, category }),
-    [query, category],
+    () => filterSupportFaqs(faqs, { query, category }),
+    [faqs, query, category],
   );
 
   const visibleFaqs = useMemo(() => {
     if (searching || showAllFaqs) {
       return filtered;
     }
-    const featured = featuredSupportFaqs(INITIAL_FAQ_COUNT);
+    const featured = featuredFaqs(faqs, INITIAL_FAQ_COUNT);
     if (category === 'all') {
       return featured;
     }
     return featured.filter((item) => item.category === category);
-  }, [category, filtered, searching, showAllFaqs]);
+  }, [category, faqs, filtered, searching, showAllFaqs]);
 
   const gridGap = space.md;
   const sidePad = space.lg;
@@ -81,7 +133,7 @@ export default function HelpScreen() {
     router.push(supportFaqDetailsHref(item.id));
   }
 
-  function onCategoryPress(id: SupportCategory) {
+  function onCategoryPress(id: string) {
     void hapticSelection();
     setCategory(id);
     setShowAllFaqs(true);
@@ -103,11 +155,11 @@ export default function HelpScreen() {
         right={
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Support contact"
+            accessibilityLabel="Open my support requests"
             hitSlop={8}
-            onPress={openLiveChat}
+            onPress={() => router.push(accountRoutes.complaints)}
             style={({ pressed }) => [styles.headerIcon, pressed && styles.pressed]}>
-            <AppIcon name="headset" color={colors.text} size={22} />
+            <AppIcon name="chat" color={colors.text} size={22} />
           </Pressable>
         }
       />
@@ -130,9 +182,50 @@ export default function HelpScreen() {
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}>
+          {loading ? (
+            <View style={styles.loadingBlock}>
+              <LoadingSkeleton height={120} />
+              <LoadingSkeleton height={48} />
+              <LoadingSkeleton height={200} />
+            </View>
+          ) : null}
+
+          {!loading && loadError ? (
+            <EmptyState title="Help Center unavailable" body={loadError} />
+          ) : null}
+
+          {!loading && settings && (settings.channels.phone || settings.channels.email || settings.channels.whatsApp) ? (
+            <Animated.View entering={enter} style={styles.contactCard}>
+              <Text style={styles.contactTitle}>Contact support</Text>
+              {settings.businessHoursSummary ? (
+                <Text style={styles.contactHours}>{settings.businessHoursSummary}</Text>
+              ) : null}
+              <View style={styles.contactRow}>
+                {settings.channels.phone && settings.phone ? (
+                  <Pressable onPress={() => openContact('phone')} style={styles.contactChip}>
+                    <AppIcon name="headset" size={16} color={colors.primaryInk} />
+                    <Text style={styles.contactChipLabel}>Call</Text>
+                  </Pressable>
+                ) : null}
+                {settings.channels.email && settings.email ? (
+                  <Pressable onPress={() => openContact('email')} style={styles.contactChip}>
+                    <AppIcon name="profile" size={16} color={colors.primaryInk} />
+                    <Text style={styles.contactChipLabel}>Email</Text>
+                  </Pressable>
+                ) : null}
+                {settings.channels.whatsApp && settings.whatsApp ? (
+                  <Pressable onPress={() => openContact('whatsApp')} style={styles.contactChip}>
+                    <AppIcon name="chat" size={16} color={colors.primaryInk} />
+                    <Text style={styles.contactChipLabel}>WhatsApp</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </Animated.View>
+          ) : null}
+
           <AnimatedPressable
             accessibilityRole="button"
-            accessibilityLabel="Raise a complaint"
+            accessibilityLabel="Open my support requests"
             onPress={() => {
               void hapticSelection();
               router.push(accountRoutes.complaints);
@@ -143,12 +236,8 @@ export default function HelpScreen() {
               <AppIcon name="chat" color={colors.primaryInk} size={18} />
             </View>
             <View style={styles.complaintCopy}>
-              <Text style={styles.complaintTitle}>Raise a complaint</Text>
-              <Text style={styles.complaintBody}>
-                {UI_PREVIEW_MODE
-                  ? 'File a local support request or open chat'
-                  : 'View complaints screen (backend integration pending)'}
-              </Text>
+              <Text style={styles.complaintTitle}>My Requests</Text>
+              <Text style={styles.complaintBody}>Track support tickets and message our team</Text>
             </View>
             <AppIcon name="chevron" color={colors.textSecondary} size={18} />
           </AnimatedPressable>
@@ -199,10 +288,10 @@ export default function HelpScreen() {
             </AnimatedPressable>
           </Animated.View>
 
-          {category !== 'all' ? (
+          {!loading && category !== 'all' ? (
             <View style={styles.activeFilter}>
               <Text style={styles.activeFilterText}>
-                Showing: {SUPPORT_CATEGORIES.find((item) => item.id === category)?.title ?? 'All'}
+                Showing: {categories.find((item) => item.id === category)?.title ?? 'All'}
               </Text>
               <Pressable accessibilityRole="button" accessibilityLabel="Clear category filter" onPress={clearFilters}>
                 <Text style={styles.clearFilter}>Clear</Text>
@@ -210,6 +299,7 @@ export default function HelpScreen() {
             </View>
           ) : null}
 
+          {SHOW_SUPPORT_CHAT_PREVIEW ? (
           <Animated.View entering={enter} style={styles.chatBanner}>
             <View pointerEvents="none" style={styles.chatDecorTop} />
             <View pointerEvents="none" style={styles.chatDecorBottom} />
@@ -241,7 +331,9 @@ export default function HelpScreen() {
               </AnimatedPressable>
             </View>
           </Animated.View>
+          ) : null}
 
+          {!loading ? (
           <Animated.View entering={enter} style={styles.faqCard}>
             <View style={styles.sectionHeader}>
               <View style={styles.sectionBadge}>
@@ -293,7 +385,9 @@ export default function HelpScreen() {
               </Pressable>
             ) : null}
           </Animated.View>
+          ) : null}
 
+          {!loading && categories.length > 0 ? (
           <Animated.View entering={enter}>
             <View style={styles.sectionHeader}>
               <View style={[styles.sectionBadge, styles.sectionBadgeAlt]}>
@@ -302,7 +396,7 @@ export default function HelpScreen() {
               <Text style={styles.sectionTitle}>Help by Category</Text>
             </View>
             <View style={styles.categoryGrid}>
-              {SUPPORT_CATEGORIES.map((item) => (
+              {categories.map((item) => (
                 <CategoryCard
                   key={item.id}
                   width={cardWidth}
@@ -315,11 +409,13 @@ export default function HelpScreen() {
               ))}
             </View>
           </Animated.View>
+          ) : null}
 
+          {!loading ? (
           <Text style={styles.disclaimer}>
-            Help content is in-app guidance for Mayapur Bazaar. It is not a live ticket system and does not promise
-            refund or response timelines.
+            Help content is managed by Mayapur Bazaar. For order-specific issues, use the contact options above.
           </Text>
+          ) : null}
         </ScrollView>
       </KeyboardAvoidingView>
 
@@ -336,7 +432,7 @@ export default function HelpScreen() {
               style={[styles.filterOption, category === 'all' && styles.filterOptionActive]}>
               <Text style={styles.filterOptionLabel}>All topics</Text>
             </Pressable>
-            {SUPPORT_CATEGORIES.map((item) => (
+            {categories.map((item) => (
               <Pressable
                 key={item.id}
                 accessibilityRole="button"
@@ -770,5 +866,47 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.75,
+  },
+  loadingBlock: {
+    gap: space.md,
+    paddingVertical: space.sm,
+  },
+  contactCard: {
+    backgroundColor: colors.white,
+    borderRadius: radii.lg,
+    padding: space.md,
+    gap: space.sm,
+    ...shadow.soft,
+  },
+  contactTitle: {
+    fontFamily: fonts.bold,
+    fontSize: 16,
+    color: colors.text,
+  },
+  contactHours: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.textSecondary,
+  },
+  contactRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space.sm,
+    marginTop: 4,
+  },
+  contactChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 40,
+    paddingHorizontal: 14,
+    borderRadius: radii.pill,
+    backgroundColor: colors.softYellow,
+  },
+  contactChipLabel: {
+    fontFamily: fonts.semibold,
+    fontSize: 13,
+    color: colors.primaryInk,
   },
 });

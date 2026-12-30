@@ -1,5 +1,6 @@
-import { Redirect, router, useIsFocused } from 'expo-router';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { Redirect, router, useIsFocused, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+
 import {
   KeyboardAvoidingView,
   Platform,
@@ -14,10 +15,10 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CheckoutPayFooter } from '@/components/checkout/CheckoutPayFooter';
-import { CheckoutStepStrip } from '@/components/checkout/CheckoutStepStrip';
 import { CatalogImage } from '@/components/home/CatalogImage';
 import {
   CHECKOUT_PAYMENT_METHODS,
+  resolveCheckoutPaymentMethodId,
   type CheckoutPaymentMethodId,
 } from '@/components/payment/checkoutPaymentMethods';
 import { PaymentMethodSelectCard } from '@/components/payment/PaymentMethodSelectCard';
@@ -25,23 +26,38 @@ import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { SoftIcon } from '@/components/ui/SoftIcon';
-import { LIVE_CASHFREE_CHECKOUT_BLOCKED, LIVE_PAYMENT_BLOCKED_MESSAGE } from '@/constants/cashfree';
+import { useToast } from '@/components/ui/AppToast';
+import {
+  CASHFREE_IS_SANDBOX,
+  LIVE_CASHFREE_CHECKOUT_BLOCKED,
+  LIVE_PAYMENT_BLOCKED_MESSAGE,
+} from '@/constants/cashfree';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
+import { useEnsureCatalog } from '@/context/CatalogContext';
+import { useCoupon } from '@/context/CouponContext';
 import { useCustomerProfile } from '@/context/CustomerProfileContext';
 import { useDeliveryLocation } from '@/context/DeliveryLocationContext';
 import { useMockCart } from '@/context/MockCartContext';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
 import { computeDemoCouponDiscount, demoCouponById, isCouponExpired } from '@/data/demoCoupons';
 import { formatDeliveryAddress } from '@/data/referenceLocations';
-import { isProductInStock } from '@/data/resolveWishlistProducts';
+import { useCheckoutPlacement } from '@/hooks/useCheckoutPlacement';
 import { useCheckoutLines } from '@/hooks/useResolvedCartLines';
 import { locationRoutes } from '@/navigation/locationRoutes';
+import { clearApiNetworkCooldown } from '@/services/api/http';
+import { buildCouponCartLines, listLiveCoupons, type LiveCoupon } from '@/services/couponsApi';
 import { canUseDevelopmentHome } from '@/services/devOtp';
+
 import { formatRupee } from '@/utils/cartBill';
+import { reviewCartLines, formatAmount } from '@/utils/cartReview';
 import { isCompleteDeliveryLocation } from '@/utils/deliveryAddress';
 import { buildCheckoutBillForMode } from '@/utils/demoCheckoutBill';
+import { clampCartQuantity, notifyStockLimit, requestCartQuantityChange } from '@/utils/cartQuantityPolicy';
+import { buildOrderBillRows, orderBillTotalSavings } from '@/utils/orderBillPresentation';
+import { resolveProductStock } from '@/utils/productDetailInfo';
+import type { DemoCoupon } from '@/types/coupons';
 
 export function CheckoutScreen() {
   const { session, devSession } = useAuthSession();
@@ -49,36 +65,41 @@ export function CheckoutScreen() {
 }
 
 function AccountCheckout() {
+  useEnsureCatalog();
   const focused = useIsFocused();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const contentWidth = Math.min(width, homeLayout.maxWidth);
-  const { leaveAtDoor, setQuantity, setBuyNowQuantity, setLeaveAtDoor, isBuyNow, clearBuyNow } = useMockCart();
+  const { setQuantity, setBuyNowQuantity, isBuyNow, clearBuyNow } = useMockCart();
   const { lines, known, missing, catalogReady } = useCheckoutLines();
 
   const { confirmed, beginLocationEdit } = useDeliveryLocation();
   const { couponId, setCouponId } = usePreviewSession();
+  const { applied, clearCoupon, revalidate, previewCode, applyQuote, toTicket } = useCoupon();
+  const { showToast } = useToast();
   const { profile } = useCustomerProfile();
   const { hydrated: authHydrated, session, devSession } = useAuthSession();
 
-  const [instructions, setInstructions] = useState('');
-  const [methodId, setMethodId] = useState<CheckoutPaymentMethodId>(
-    'online',
-  );
-  const [submitting, setSubmitting] = useState(false);
-  const submitLock = useRef(false);
+  const routeParams = useLocalSearchParams<{
+    method?: string | string[];
+    instructions?: string | string[];
+  }>();
+  const initialMethod = resolveCheckoutPaymentMethodId(routeParams.method, 'online');
+  const initialInstructions =
+    (Array.isArray(routeParams.instructions)
+      ? routeParams.instructions[0]
+      : routeParams.instructions)?.trim() ?? '';
+  const [instructions, setInstructions] = useState(initialInstructions);
+  const [methodId, setMethodId] = useState<CheckoutPaymentMethodId>(initialMethod);
+  const [liveCoupons, setLiveCoupons] = useState<LiveCoupon[]>([]);
+  const [applyingCode, setApplyingCode] = useState<string | null>(null);
 
-  const inStockKnown = useMemo(
-    () => known.filter((line) => isProductInStock(line.product)),
-    [known],
-  );
-  const outOfStockKnown = useMemo(
-    () => known.filter((line) => !isProductInStock(line.product)),
-    [known],
-  );
+  const cartReview = useMemo(() => reviewCartLines(known), [known]);
+  const inStockKnown = cartReview.available;
+  const outOfStockKnown = cartReview.outOfStock;
   const inStockCount = inStockKnown.length;
 
-  const coupon =
+  const previewCoupon =
     UI_PREVIEW_MODE && couponId
       ? (() => {
           const found = demoCouponById(couponId);
@@ -86,13 +107,38 @@ function AccountCheckout() {
         })()
       : undefined;
 
-  const billLines = inStockKnown.map((line) => ({ product: line.product, quantity: line.quantity }));
+  const billLines = cartReview.billLines;
   const provisional = buildCheckoutBillForMode(billLines, { previewMode: UI_PREVIEW_MODE, discount: 0 });
-  const couponOff = coupon ? computeDemoCouponDiscount(coupon, provisional.itemTotal) : 0;
+  const couponOff = UI_PREVIEW_MODE
+    ? previewCoupon
+      ? computeDemoCouponDiscount(previewCoupon, provisional.itemTotal)
+      : 0
+    : applied?.discountAmount ?? 0;
   const bill = buildCheckoutBillForMode(billLines, {
     previewMode: UI_PREVIEW_MODE,
     discount: couponOff,
   });
+  const couponTitle = UI_PREVIEW_MODE ? previewCoupon?.title : applied?.title;
+  const couponCode = UI_PREVIEW_MODE ? previewCoupon?.code : applied?.code;
+  const hasCoupon = Boolean(couponCode);
+
+  const cartFingerprint = useMemo(
+    () => billLines.map((line) => `${line.product.id}:${line.quantity}:${line.product.price}`).join('|'),
+    [billLines],
+  );
+
+  useEffect(() => {
+    if (UI_PREVIEW_MODE || !applied) return;
+    let cancelled = false;
+    void (async () => {
+      const message = await revalidate(provisional.itemTotal, buildCouponCartLines(billLines));
+      if (!cancelled && message) showToast('warning', message);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cartFingerprint]);
 
   const complete = isCompleteDeliveryLocation(confirmed);
   const addressLine = complete && confirmed ? formatDeliveryAddress(confirmed) : null;
@@ -100,53 +146,117 @@ function AccountCheckout() {
   const customerName = profile?.name?.trim() || session?.name?.trim() || 'Guest';
   const customerPhone = profile?.mobile?.trim() || session?.mobile?.trim() || devSession?.mobile?.trim() || null;
 
-  const canContinue = inStockCount > 0 && complete && !submitting;
-
-  function adjustCheckoutQty(lineId: string, nextQty: number) {
-    if (isBuyNow) {
-      if (nextQty <= 0) {
-        clearBuyNow();
-        return;
-      }
-      setBuyNowQuantity(nextQty);
-      return;
-    }
-    setQuantity(lineId, nextQty);
-  }
-
   const openAddressFlow = useCallback(() => {
     beginLocationEdit('change', { returnTo: '/checkout' });
     router.push(locationRoutes.search);
   }, [beginLocationEdit]);
 
-  const continueToPayment = useCallback(() => {
-    if (submitLock.current || submitting) {
+  const extraInstructions = instructions.trim().slice(0, 160);
+  const { submitting, processingOnline, actionError, setActionError, submitCheckout, method } =
+    useCheckoutPlacement({
+      methodId,
+      bill,
+      lines: billLines,
+      missingCount: missing.length,
+      outOfStockCount: outOfStockKnown.length,
+      extraInstructions,
+      openAddressFlow,
+    });
+
+  const canSubmit =
+    inStockCount > 0 &&
+    !submitting &&
+    !processingOnline &&
+    !(complete && method.usesCashfree && LIVE_CASHFREE_CHECKOUT_BLOCKED);
+
+  const ctaLabel = !complete
+    ? 'Add address to continue'
+    : method.usesCashfree
+      ? LIVE_CASHFREE_CHECKOUT_BLOCKED
+        ? 'Payments Temporarily Disabled'
+        : processingOnline
+          ? 'Processing payment…'
+          : `Pay ${formatRupee(bill.grandTotal)}`
+      : 'Place Order';
+
+  const availableCoupons = useMemo(() => {
+    if (UI_PREVIEW_MODE) {
+      return [] as DemoCoupon[];
+    }
+    return liveCoupons
+      .filter((row) => row.code.toUpperCase() !== (couponCode ?? '').toUpperCase())
+      .slice(0, 3)
+      .map(toTicket);
+  }, [couponCode, liveCoupons, toTicket]);
+
+  useEffect(() => {
+    clearApiNetworkCooldown();
+    if (UI_PREVIEW_MODE) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const rows = await listLiveCoupons();
+        if (!cancelled) setLiveCoupons(rows);
+      } catch {
+        if (!cancelled) setLiveCoupons([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  function adjustCheckoutQty(
+    lineId: string,
+    nextQty: number,
+    stock: ReturnType<typeof resolveProductStock>,
+  ) {
+    if (isBuyNow) {
+      if (nextQty <= 0) {
+        clearBuyNow();
+        return;
+      }
+      const clamped = clampCartQuantity(nextQty, stock.max);
+      if (nextQty > stock.max) {
+        notifyStockLimit(showToast, lineId, stock);
+      }
+      setBuyNowQuantity(clamped);
       return;
     }
+    requestCartQuantityChange({
+      productId: lineId,
+      stock,
+      requested: nextQty,
+      setQuantity,
+      showToast,
+    });
+  }
+
+  async function applyLiveCoupon(code: string) {
+    if (UI_PREVIEW_MODE || applyingCode) return;
+    setApplyingCode(code);
+    try {
+      const result = await previewCode(code, provisional.itemTotal, buildCouponCartLines(billLines));
+      if (!result.ok) {
+        showToast('warning', result.message);
+        return;
+      }
+      applyQuote(result.quote);
+      showToast('success', `${result.quote.code} applied`);
+    } finally {
+      setApplyingCode(null);
+    }
+  }
+
+  function onPrimaryPress() {
     if (!complete) {
       openAddressFlow();
       return;
     }
-    if (inStockCount === 0) {
-      return;
-    }
-    submitLock.current = true;
-    setSubmitting(true);
-    const paymentParams: Record<string, string> = { method: methodId };
-    const trimmedInstructions = instructions.trim();
-    if (trimmedInstructions.length > 0) {
-      paymentParams.instructions = trimmedInstructions.slice(0, 160);
-    }
-    if (leaveAtDoor) {
-      paymentParams.leaveAtDoor = '1';
-    }
-    router.push({ pathname: '/payment', params: paymentParams });
-    // Unlock shortly so returning from payment can try again.
-    setTimeout(() => {
-      submitLock.current = false;
-      setSubmitting(false);
-    }, 800);
-  }, [complete, inStockCount, instructions, leaveAtDoor, methodId, openAddressFlow, submitting]);
+    if (inStockCount === 0 || submitting || processingOnline) return;
+    setActionError(null);
+    submitCheckout();
+  }
 
   if (authHydrated && focused && !session && !canUseDevelopmentHome(devSession)) {
     return <Redirect href="/login" />;
@@ -161,10 +271,7 @@ function AccountCheckout() {
           if (isBuyNow) {
             clearBuyNow();
           }
-          if (router.canGoBack()) {
-            router.back();
-            return;
-          }
+          // Prefer replace — avoids unhandled GO_BACK after payment→checkout redirects.
           router.replace(isBuyNow ? '/home' : '/cart');
         }}
       />
@@ -205,16 +312,27 @@ function AccountCheckout() {
               ]}
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}>
-              <CheckoutStepStrip active="checkout" />
-
               {UI_PREVIEW_MODE ? (
                 <DemoBanner message="Preview checkout. Online payment uses the configured Cashfree integration." />
-              ) : null}
+              ) : LIVE_CASHFREE_CHECKOUT_BLOCKED ? (
+                <View style={styles.secureBanner} accessibilityRole="alert">
+                  <AppIcon name="lock" color={colors.danger} size={18} />
+                  <Text style={styles.secureBannerText}>{LIVE_PAYMENT_BLOCKED_MESSAGE}</Text>
+                </View>
+              ) : (
+                <View style={styles.secureBanner}>
+                  <AppIcon name="lock" color={colors.primaryInk} size={18} />
+                  <Text style={styles.secureBannerText}>
+                    Secured checkout · Cashfree {CASHFREE_IS_SANDBOX ? 'sandbox' : 'live'}. Online orders confirm only
+                    after server verification.
+                  </Text>
+                </View>
+              )}
 
               <View style={styles.card}>
                 <View style={styles.sectionHead}>
                   <View style={styles.sectionIcon}>
-                    <AppIcon name="stores" color={colors.primaryInk} size={18} />
+                    <AppIcon name="stores" color={colors.primaryInk} size={28} />
                   </View>
                   <View style={styles.sectionCopy}>
                     <Text style={styles.cardTitle}>Delivery address</Text>
@@ -256,7 +374,7 @@ function AccountCheckout() {
                 ) : (
                   <View style={styles.missingAddress}>
                     <Text style={styles.hint}>
-                      Add a house-level address with city and PIN before continuing to payment.
+                      Add a house-level address with city and PIN before placing your order.
                     </Text>
                     <Pressable
                       accessibilityRole="button"
@@ -272,49 +390,29 @@ function AccountCheckout() {
               <View style={styles.card}>
                 <View style={styles.sectionHead}>
                   <View style={styles.sectionIcon}>
-                    <AppIcon name="truck" color={colors.primaryInk} size={18} />
+                    <AppIcon name="truck" color={colors.primaryInk} size={28} />
                   </View>
                   <View style={styles.sectionCopy}>
-                    <Text style={styles.cardTitle}>Delivery information</Text>
-                    <Text style={styles.cardSub}>Timing is confirmed after the store accepts the order</Text>
+                    <Text style={styles.cardTitle}>Delivery notes</Text>
+                    <Text style={styles.cardSub}>Optional instructions for the delivery partner</Text>
                   </View>
                 </View>
                 <TextInput
                   value={instructions}
                   onChangeText={setInstructions}
-                  placeholder={
-                    UI_PREVIEW_MODE
-                      ? 'Delivery instructions (optional, demo only)'
-                      : 'Delivery instructions (optional, kept on this device)'
-                  }
+                  placeholder="Landmark, gate code, or other notes (optional)"
                   placeholderTextColor={colors.textSecondary}
                   multiline
                   style={styles.input}
                   accessibilityLabel="Delivery instructions"
                 />
-                <Pressable
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: leaveAtDoor }}
-                  accessibilityLabel="Leave the order at door or gate"
-                  onPress={() => setLeaveAtDoor(!leaveAtDoor)}
-                  style={styles.doorRow}>
-                  <View style={styles.doorCopy}>
-                    <Text style={styles.doorTitle}>Leave at door or gate</Text>
-                    <Text style={styles.cardSub}>
-                      {UI_PREVIEW_MODE
-                        ? 'No-contact preference for the delivery partner (demo).'
-                        : 'No-contact preference kept on this device until order notes API is connected.'}
-                    </Text>
-                  </View>
-                  <View style={[styles.checkbox, leaveAtDoor && styles.checkboxOn]}>
-                    {leaveAtDoor ? <AppIcon name="check" color={colors.text} size={14} /> : null}
-                  </View>
-                </Pressable>
               </View>
 
               <View style={styles.card}>
                 <View style={styles.sectionHead}>
-                  <SoftIcon name="basket" size={26} />
+                  <View style={styles.sectionIcon}>
+                    <SoftIcon name="basket" size={28} />
+                  </View>
                   <View style={styles.sectionCopy}>
                     <Text style={styles.cardTitle}>Order items</Text>
                     <Text style={styles.cardSub}>
@@ -326,9 +424,19 @@ function AccountCheckout() {
                   </View>
                 </View>
 
-                {inStockKnown.map((line) => (
+                {inStockKnown.map((line) => {
+                  const atLimit = line.quantity >= line.stock.max;
+                  return (
                   <View key={line.id} style={styles.item}>
-                    <CatalogImage source={line.product.image} style={styles.itemImage} label={line.product.name} />
+                    <CatalogImage
+                      source={line.product.image}
+                      style={styles.itemImage}
+                      label={line.product.name}
+                      contentFit="contain"
+                      framed
+                      inset={4}
+                      identityKey={line.product.id}
+                    />
                     <View style={styles.itemBody}>
                       <View style={styles.itemTop}>
                         <Text numberOfLines={2} style={styles.itemName}>
@@ -342,27 +450,46 @@ function AccountCheckout() {
                           accessibilityRole="button"
                           accessibilityLabel={`Decrease ${line.product.name}`}
                           hitSlop={10}
-                          onPress={() => adjustCheckoutQty(line.id, line.quantity - 1)}
+                          onPress={() => adjustCheckoutQty(line.id, line.quantity - 1, line.stock)}
                           style={styles.stepButton}>
                           <AppIcon name="minus" color={colors.text} size={18} />
                         </Pressable>
                         <Text style={styles.stepCount}>{line.quantity}</Text>
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={`Increase ${line.product.name}`}
+                          accessibilityLabel={
+                            atLimit ? `Increase ${line.product.name}, limit reached` : `Increase ${line.product.name}`
+                          }
+                          accessibilityState={atLimit ? { disabled: true } : undefined}
+                          aria-disabled={atLimit || undefined}
                           hitSlop={10}
-                          onPress={() => adjustCheckoutQty(line.id, line.quantity + 1)}
+                          onPress={() => {
+                            if (atLimit) {
+                              notifyStockLimit(showToast, line.id, line.stock);
+                              return;
+                            }
+                            adjustCheckoutQty(line.id, line.quantity + 1, line.stock);
+                          }}
                           style={styles.stepButton}>
-                          <AppIcon name="plus" color={colors.text} size={18} />
+                          <AppIcon name="plus" color={atLimit ? colors.textSecondary : colors.text} size={18} />
                         </Pressable>
                       </View>
                     </View>
                   </View>
-                ))}
+                );
+                })}
 
                 {outOfStockKnown.map((line) => (
                   <View key={line.id} style={styles.item}>
-                    <CatalogImage source={line.product.image} style={styles.itemImage} label={line.product.name} />
+                    <CatalogImage
+                      source={line.product.image}
+                      style={styles.itemImage}
+                      label={line.product.name}
+                      contentFit="contain"
+                      framed
+                      inset={4}
+                      identityKey={line.product.id}
+                    />
                     <View style={styles.itemBody}>
                       <Text numberOfLines={2} style={styles.itemName}>
                         {line.product.name}
@@ -371,7 +498,7 @@ function AccountCheckout() {
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={`Remove out of stock ${line.product.name}`}
-                        onPress={() => adjustCheckoutQty(line.id, 0)}
+                        onPress={() => adjustCheckoutQty(line.id, 0, line.stock)}
                         style={styles.remove}>
                         <Text style={styles.removeLabel}>Remove</Text>
                       </Pressable>
@@ -388,7 +515,13 @@ function AccountCheckout() {
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel="Remove unavailable item"
-                        onPress={() => adjustCheckoutQty(line.id, 0)}
+                        onPress={() => {
+                          if (isBuyNow) {
+                            clearBuyNow();
+                          } else {
+                            setQuantity(line.id, 0);
+                          }
+                        }}
                         style={styles.remove}>
                         <Text style={styles.removeLabel}>Remove</Text>
                       </Pressable>
@@ -400,16 +533,14 @@ function AccountCheckout() {
               <View style={styles.card}>
                 <View style={styles.sectionHead}>
                   <View style={styles.sectionIcon}>
-                    <AppIcon name="card" color={colors.primaryInk} size={18} />
+                    <AppIcon name="card" color={colors.primaryInk} size={28} />
                   </View>
                   <View style={styles.sectionCopy}>
                     <Text style={styles.cardTitle}>Payment method</Text>
                     <Text style={styles.cardSub}>
-                      {UI_PREVIEW_MODE
-                        ? 'Confirm again on the next step'
-                        : LIVE_CASHFREE_CHECKOUT_BLOCKED
-                          ? LIVE_PAYMENT_BLOCKED_MESSAGE
-                          : 'Confirm on the next step before paying'}
+                      {method.id === 'cod'
+                        ? 'Order is placed immediately · pay when delivered'
+                        : 'Opens Cashfree gateway · no extra payment screen'}
                     </Text>
                   </View>
                 </View>
@@ -419,100 +550,135 @@ function AccountCheckout() {
                       key={option.id}
                       method={option}
                       selected={option.id === methodId}
-                      onSelect={() => setMethodId(option.id)}
+                      onSelect={() => {
+                        setMethodId(option.id);
+                        setActionError(null);
+                      }}
                     />
                   ))}
                 </View>
               </View>
 
-              <View style={[styles.card, styles.couponRow]}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    UI_PREVIEW_MODE && coupon
-                      ? `Coupon ${coupon.title}. Change coupon`
-                      : 'Apply coupon'
-                  }
-                  onPress={() => router.push('/coupons')}
-                  style={({ pressed }) => [styles.couponMain, pressed && styles.pressed]}>
-                  <SoftIcon name="coupon" size={28} />
-                  <View style={styles.couponCopy}>
-                    <Text style={styles.cardTitle}>
-                      {UI_PREVIEW_MODE && coupon ? coupon.title : 'Apply coupon'}
-                    </Text>
+              <View style={styles.card}>
+                <View style={styles.sectionHead}>
+                  <View style={styles.sectionIcon}>
+                    <SoftIcon name="coupon" size={28} />
+                  </View>
+                  <View style={styles.sectionCopy}>
+                    <Text style={styles.cardTitle}>Coupons & offers</Text>
                     <Text style={styles.cardSub}>
-                      {UI_PREVIEW_MODE
-                        ? coupon
-                          ? `Saving ${formatRupee(bill.discount)} · simulated, not a live offer`
-                          : 'Preview coupons only. Nothing is redeemed.'
-                        : 'Backend integration pending — tap to inspect Promocodes'}
+                      {hasCoupon
+                        ? `Applied ${couponCode} · saving ${formatRupee(bill.discount)}`
+                        : 'Apply an eligible coupon to this order'}
                     </Text>
                   </View>
-                  {UI_PREVIEW_MODE && coupon ? null : (
-                    <AppIcon name="chevron" color={colors.textSecondary} size={18} />
-                  )}
-                </Pressable>
-                {UI_PREVIEW_MODE && coupon ? (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="Remove coupon"
+                    accessibilityLabel="Browse all coupons"
                     hitSlop={8}
-                    onPress={() => setCouponId(null)}
-                    style={styles.removeCoupon}>
-                    <Text style={styles.removeLabel}>Remove</Text>
+                    onPress={() => router.push('/coupons')}
+                    style={({ pressed }) => [styles.changeChip, pressed && styles.pressed]}>
+                    <Text style={styles.changeChipLabel}>{hasCoupon ? 'Change' : 'View all'}</Text>
                   </Pressable>
+                </View>
+                {hasCoupon ? (
+                  <View style={styles.appliedCoupon}>
+                    <View style={styles.couponCopy}>
+                      <Text style={styles.cardTitle}>{couponTitle ?? couponCode}</Text>
+                      <Text style={styles.cardSub}>−{formatRupee(bill.discount)} off this order</Text>
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Remove coupon"
+                      hitSlop={8}
+                      onPress={() => {
+                        if (UI_PREVIEW_MODE) setCouponId(null);
+                        else clearCoupon();
+                      }}>
+                      <Text style={styles.removeLabel}>Remove</Text>
+                    </Pressable>
+                  </View>
                 ) : null}
+                {availableCoupons.map((offer) => (
+                  <View key={offer.id} style={styles.offerRow}>
+                    <View style={styles.couponCopy}>
+                      <Text style={styles.offerCode}>{offer.code}</Text>
+                      <Text style={styles.cardSub} numberOfLines={2}>
+                        {offer.detail}
+                      </Text>
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Apply ${offer.code}`}
+                      disabled={Boolean(applyingCode)}
+                      onPress={() => void applyLiveCoupon(offer.code)}
+                      style={({ pressed }) => [styles.applyPill, pressed && styles.pressed]}>
+                      <Text style={styles.applyPillLabel}>
+                        {applyingCode === offer.code ? '…' : 'Apply'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ))}
               </View>
 
               <View style={styles.card}>
                 <View style={styles.sectionHead}>
                   <View style={styles.sectionIcon}>
-                    <AppIcon name="history" color={colors.primaryInk} size={18} />
+                    <AppIcon name="history" color={colors.primaryInk} size={28} />
                   </View>
                   <View style={styles.sectionCopy}>
                     <Text style={styles.cardTitle}>Bill details</Text>
-                    <Text style={styles.cardSub}>Review before continuing to payment</Text>
+                    <Text style={styles.cardSub}>Review payable amount before confirming</Text>
                   </View>
                 </View>
-                <BillRow label="Item total" value={formatRupee(bill.itemTotal)} />
-                {bill.savings > 0 ? (
-                  <BillRow label="Product discount" value={`−${formatRupee(bill.savings)}`} emphasize />
-                ) : null}
-                <BillRow
-                  label="Delivery fee"
-                  value={formatRupee(bill.deliveryFee)}
-                  hint={
-                    UI_PREVIEW_MODE
-                      ? 'Demo fee for preview checkout only'
-                      : 'Delivery charge not configured on server'
-                  }
-                />
-                {bill.handlingFee > 0 ? (
-                  <BillRow label="Handling fee" value={formatRupee(bill.handlingFee)} />
-                ) : null}
-                {bill.discount > 0 ? (
-                  <BillRow label="Coupon discount" value={`−${formatRupee(bill.discount)}`} emphasize />
+                {buildOrderBillRows(bill, { couponCode, previewMode: UI_PREVIEW_MODE }).map((row) => (
+                  <BillRow
+                    key={row.id}
+                    label={row.label}
+                    value={row.value}
+                    hint={row.hint}
+                    emphasize={row.saving}
+                  />
+                ))}
+                {orderBillTotalSavings(bill) > 0 ? (
+                  <View style={styles.savingsRibbon}>
+                    <AppIcon name="tag" color={colors.success} size={14} strokeWidth={2.2} />
+                    <Text style={styles.savingsRibbonText}>
+                      Total savings {formatAmount(orderBillTotalSavings(bill))}
+                    </Text>
+                  </View>
                 ) : null}
                 <View style={styles.grandTotal}>
-                  <Text style={styles.grandLabel}>Grand total</Text>
-                  <Text style={styles.grandValue}>{formatRupee(bill.grandTotal)}</Text>
+                  <Text style={styles.grandLabel}>Payable total</Text>
+                  <Text style={styles.grandValue}>{formatAmount(bill.grandTotal)}</Text>
                 </View>
               </View>
+
+              {actionError ? (
+                <View style={styles.errorCard} accessibilityRole="alert">
+                  <Text style={styles.errorTitle}>{actionError.title}</Text>
+                  <Text style={styles.errorBody}>{actionError.body}</Text>
+                  {actionError.actionLabel && actionError.onAction ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={actionError.onAction}
+                      style={({ pressed }) => [styles.errorAction, pressed && styles.pressed]}>
+                      <Text style={styles.errorActionLabel}>{actionError.actionLabel}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
             </ScrollView>
 
             <CheckoutPayFooter
-              amountLabel={formatRupee(bill.grandTotal)}
-              buttonLabel={complete ? 'Continue to Payment' : 'Add address to continue'}
-              accessibilityLabel={
-                complete
-                  ? `Continue to Payment · ${formatRupee(bill.grandTotal)}`
-                  : 'Add delivery address to continue'
-              }
-              disabled={!canContinue && complete}
+              amountLabel={formatAmount(bill.grandTotal)}
+              buttonLabel={ctaLabel}
+              accessibilityLabel={`${ctaLabel} · ${formatAmount(bill.grandTotal)}`}
+              disabled={!canSubmit && complete}
               loading={submitting}
-              showArrow={complete}
+              showArrow={complete && !processingOnline && !method.usesCashfree}
               bottomInset={insets.bottom}
-              onPress={continueToPayment}
+              onPress={onPrimaryPress}
             />
           </>
         )}
@@ -536,7 +702,10 @@ function BillRow({
     <View
       style={styles.billRow}
       accessibilityLabel={hint ? `${label} ${value}. ${hint}` : `${label} ${value}`}>
-      <Text style={styles.billLabel}>{label}</Text>
+      <View style={styles.billLabelCol}>
+        <Text style={styles.billLabel}>{label}</Text>
+        {hint ? <Text style={styles.billHint}>{hint}</Text> : null}
+      </View>
       <Text style={[styles.billValue, emphasize && styles.billEmphasize]}>{value}</Text>
     </View>
   );
@@ -572,12 +741,104 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   sectionIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 52,
+    height: 52,
+    borderRadius: 16,
     backgroundColor: colors.iconBadge,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  secureBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: radii.md,
+    backgroundColor: colors.white,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    ...shadow.soft,
+  },
+  secureBannerText: {
+    flex: 1,
+    fontFamily: fonts.medium,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.textSecondary,
+  },
+  appliedCoupon: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    backgroundColor: colors.softYellow,
+  },
+  offerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  offerCode: {
+    fontFamily: fonts.bold,
+    fontSize: 14,
+    lineHeight: 18,
+    color: colors.primaryInk,
+  },
+  applyPill: {
+    minHeight: 34,
+    paddingHorizontal: 14,
+    borderRadius: radii.pill,
+    backgroundColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  applyPillLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    color: colors.text,
+  },
+  errorCard: {
+    borderRadius: radii.md,
+    padding: 14,
+    gap: 6,
+    backgroundColor: '#FEF2F2',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#FECACA',
+  },
+  errorTitle: {
+    fontFamily: fonts.bold,
+    fontSize: 14,
+    lineHeight: 18,
+    color: colors.danger,
+  },
+  errorBody: {
+    fontFamily: fonts.regular,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.text,
+  },
+  errorAction: {
+    alignSelf: 'flex-start',
+    marginTop: 4,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: radii.pill,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.danger,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  errorActionLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    color: colors.danger,
   },
   sectionCopy: {
     flex: 1,
@@ -691,37 +952,6 @@ const styles = StyleSheet.create({
     color: colors.text,
     textAlignVertical: 'top',
   },
-  doorRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
-    minHeight: 44,
-  },
-  doorCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  doorTitle: {
-    fontFamily: fonts.semibold,
-    fontSize: 14,
-    lineHeight: 18,
-    color: colors.text,
-  },
-  checkbox: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.white,
-  },
-  checkboxOn: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primaryDark,
-  },
   item: {
     flexDirection: 'row',
     gap: 10,
@@ -733,7 +963,10 @@ const styles = StyleSheet.create({
     width: 64,
     height: 64,
     borderRadius: 10,
-    backgroundColor: colors.softBackground,
+    backgroundColor: colors.white,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+    overflow: 'hidden',
   },
   missingImage: {
     width: 64,
@@ -810,26 +1043,10 @@ const styles = StyleSheet.create({
   methodList: {
     gap: 10,
   },
-  couponRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  couponMain: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
   couponCopy: {
     flex: 1,
     minWidth: 0,
     gap: 2,
-  },
-  removeCoupon: {
-    paddingVertical: 4,
-    paddingHorizontal: 4,
   },
   billRow: {
     flexDirection: 'row',
@@ -851,6 +1068,28 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   billEmphasize: {
+    color: colors.success,
+  },
+  billLabelCol: {
+    flex: 1,
+    paddingRight: 8,
+  },
+  billHint: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.textSecondary,
+  },
+  savingsRibbon: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 6,
+  },
+  savingsRibbonText: {
+    fontFamily: fonts.semibold,
+    fontSize: 13,
+    lineHeight: 18,
     color: colors.success,
   },
   grandTotal: {

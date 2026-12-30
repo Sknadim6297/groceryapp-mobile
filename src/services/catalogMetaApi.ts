@@ -6,6 +6,7 @@ import {
 } from "@/constants/api";
 import { PRODUCTS_COMPANY } from "@/constants/liveData";
 import { getJson, isCancelledApiResult } from "@/services/api/http";
+import { resolveProductImageUrl } from "@/services/productsApi";
 import type { Category, LiveCategoryParent } from "@/types/category";
 import {
     liveShelfIdForCategory,
@@ -52,14 +53,41 @@ function subcategoryImageSource(
   return { uri, cacheKey: recyclingKeyForImageUri(uri) };
 }
 
+function resolveTaxonomyListImageUrl(value: unknown, allowedPath: string): string | null {
+  const imagePath = textField(value);
+  if (!imagePath) {
+    return null;
+  }
+  try {
+    const url = new URL(imagePath, `${API_BASE_URL}/`);
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      url.origin !== new URL(API_BASE_URL).origin ||
+      url.pathname !== allowedPath ||
+      url.searchParams.get("company") !== PRODUCTS_COMPANY
+    ) {
+      return null;
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 function resolveTaxonomyImage(options: {
   inline: unknown;
   hasImage: boolean;
   httpSource: ImageSource;
+  serverUrl?: unknown;
+  listImagePath: string;
 }): ImageSource {
   const bounded = normalizeBoundedCategoryImageSource(options.inline);
   if (bounded) {
     return bounded;
+  }
+  const listed = resolveTaxonomyListImageUrl(options.serverUrl, options.listImagePath);
+  if (listed) {
+    return { uri: listed, cacheKey: recyclingKeyForImageUri(listed) };
   }
   if (options.hasImage) {
     return options.httpSource;
@@ -96,6 +124,44 @@ export type SubcategoriesApiResult =
 export type ProductImagesApiResult =
   | { ok: true; images: ImageSource[]; primaryImage?: ImageSource }
   | { ok: false; message: string; cancelled?: boolean };
+
+const categoriesInFlight = new Map<string, Promise<CategoriesApiResult>>();
+const subcategoriesInFlight = new Map<string, Promise<SubcategoriesApiResult>>();
+const productImagesInFlight = new Map<string, Promise<ProductImagesApiResult>>();
+
+type CategoriesMemorySnapshot = {
+  company: string;
+  categories: LiveCategoryRecord[];
+};
+
+let categoriesMemorySnapshot: CategoriesMemorySnapshot | null = null;
+
+export function readCategoriesMemorySnapshot(
+  company: string,
+): LiveCategoryRecord[] | null {
+  const trimmed = company.trim();
+  if (
+    !trimmed ||
+    !categoriesMemorySnapshot ||
+    categoriesMemorySnapshot.company !== trimmed
+  ) {
+    return null;
+  }
+  return categoriesMemorySnapshot.categories.length > 0
+    ? categoriesMemorySnapshot.categories
+    : null;
+}
+
+export function writeCategoriesMemorySnapshot(
+  company: string,
+  categories: LiveCategoryRecord[],
+): void {
+  const trimmed = company.trim();
+  if (!trimmed || categories.length === 0) {
+    return;
+  }
+  categoriesMemorySnapshot = { company: trimmed, categories };
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -170,6 +236,24 @@ export async function fetchCategories(
     };
   }
 
+  const inFlight = categoriesInFlight.get(trimmed);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const promise = fetchCategoriesOnce(trimmed, options).finally(() => {
+    if (categoriesInFlight.get(trimmed) === promise) {
+      categoriesInFlight.delete(trimmed);
+    }
+  });
+  categoriesInFlight.set(trimmed, promise);
+  return promise;
+}
+
+async function fetchCategoriesOnce(
+  trimmed: string,
+  options?: { signal?: AbortSignal },
+): Promise<CategoriesApiResult> {
   const response = await getJson(
     CATEGORIES_API.list,
     {
@@ -229,6 +313,8 @@ export async function fetchCategories(
       image: resolveTaxonomyImage({
         inline: record.CategoryImage ?? record.categoryImage,
         hasImage,
+        serverUrl: record.CategoryImageUrl ?? record.categoryImageUrl,
+        listImagePath: CATEGORIES_API.image,
         // Use ERP category name for the binary route match (not title-cased).
         httpSource: categoryImageSource(trimmed, name),
       }),
@@ -244,6 +330,7 @@ export async function fetchCategories(
     };
   }
 
+  writeCategoriesMemorySnapshot(trimmed, categories);
   return { ok: true, categories };
 }
 
@@ -265,6 +352,26 @@ export async function fetchSubcategories(
     return { ok: false, message: "Category is required for subcategories." };
   }
 
+  const dedupeKey = `${trimmedCompany}\u0000${trimmedCategory}`;
+  const inFlight = subcategoriesInFlight.get(dedupeKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const promise = fetchSubcategoriesOnce(trimmedCompany, trimmedCategory, options).finally(() => {
+    if (subcategoriesInFlight.get(dedupeKey) === promise) {
+      subcategoriesInFlight.delete(dedupeKey);
+    }
+  });
+  subcategoriesInFlight.set(dedupeKey, promise);
+  return promise;
+}
+
+async function fetchSubcategoriesOnce(
+  trimmedCompany: string,
+  trimmedCategory: string,
+  options?: { signal?: AbortSignal },
+): Promise<SubcategoriesApiResult> {
   const response = await getJson(
     SUBCATEGORIES_API.list,
     {
@@ -334,6 +441,8 @@ export async function fetchSubcategories(
           record.SubCategoryImage ??
           record.subcategoryImage,
         hasImage,
+        serverUrl: record.SubcategoryImageUrl ?? record.subcategoryImageUrl,
+        listImagePath: SUBCATEGORIES_API.image,
         httpSource: subcategoryImageSource(trimmedCompany, trimmedCategory, name),
       }),
     });
@@ -361,9 +470,33 @@ export async function fetchProductImages(
     return { ok: false, message: "ProductId is required." };
   }
 
+  const dedupeKey = `${trimmedCompany}\u0000${trimmedId}`;
+  const inFlight = productImagesInFlight.get(dedupeKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const promise = fetchProductImagesOnce(trimmedCompany, trimmedId, options).finally(() => {
+    if (productImagesInFlight.get(dedupeKey) === promise) {
+      productImagesInFlight.delete(dedupeKey);
+    }
+  });
+  productImagesInFlight.set(dedupeKey, promise);
+  return promise;
+}
+
+async function fetchProductImagesOnce(
+  trimmedCompany: string,
+  trimmedId: string,
+  options?: { signal?: AbortSignal },
+): Promise<ProductImagesApiResult> {
   const response = await getJson(
     PRODUCT_IMAGES_API.list,
-    { company: trimmedCompany, ProductId: trimmedId },
+    {
+      company: trimmedCompany,
+      ProductId: trimmedId,
+      includeBase64: "false",
+    },
     { signal: options?.signal, timeoutMs: PRODUCT_IMAGES_TIMEOUT_MS },
   );
 
@@ -407,6 +540,9 @@ export async function fetchProductImages(
     seen.add(key);
     images.push(source);
   };
+  const pushHttpUri = (uri: string) => {
+    push(uri);
+  };
 
   for (const row of rows) {
     const record = asRecord(row);
@@ -416,9 +552,38 @@ export async function fetchProductImages(
       }
       continue;
     }
+
+    const urlSlots: Array<[string, string]> = [
+      ["Image1Url", "image1Url"],
+      ["Image2Url", "image2Url"],
+      ["Image3Url", "image3Url"],
+      ["Image4Url", "image4Url"],
+    ];
+    let usedUrls = false;
+    for (const [pascal, camel] of urlSlots) {
+      const resolved = resolveProductImageUrl(record[pascal] ?? record[camel], trimmedId);
+      if (!resolved) {
+        continue;
+      }
+      usedUrls = true;
+      pushHttpUri(resolved);
+      if (!primaryImage && pascal === "Image1Url") {
+        primaryImage = {
+          uri: resolved,
+          cacheKey: recyclingKeyForImageUri(resolved),
+        };
+      }
+    }
+
+    if (usedUrls) {
+      continue;
+    }
+
+    // Legacy ERP payload (includeBase64=true) when the host has not deployed URL mode yet.
     if (!primaryImage) {
       primaryImage = normalizeProductImageSource(record.Image1 ?? record.image1) ?? undefined;
     }
+    push(record.Image1 ?? record.image1);
     push(record.Image2 ?? record.image2);
     push(record.Image3 ?? record.image3);
     push(record.Image4 ?? record.image4);
@@ -426,6 +591,14 @@ export async function fetchProductImages(
   }
 
   return { ok: true, images, ...(primaryImage ? { primaryImage } : {}) };
+}
+
+/** @internal test helper — clears in-flight join state. */
+export function __resetCatalogMetaFetchStateForTests() {
+  categoriesInFlight.clear();
+  subcategoriesInFlight.clear();
+  productImagesInFlight.clear();
+  categoriesMemorySnapshot = null;
 }
 
 function hasUsableUri(image: ImageSource | undefined): boolean {

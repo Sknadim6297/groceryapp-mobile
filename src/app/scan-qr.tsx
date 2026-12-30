@@ -238,7 +238,7 @@ export default function ScanQrScreen() {
             <Text style={styles.resultTitle}>{result?.title}</Text>
             <Text style={styles.resultDetail}>
               {result?.kind === 'coupons' && !UI_PREVIEW_MODE
-                ? 'Promocodes screen is openable, while live promo redemption is pending backend integration.'
+                ? 'Coupon Code screen is openable. Live redemption uses the store coupon API.'
                 : result?.detail}
             </Text>
             {result?.raw ? (

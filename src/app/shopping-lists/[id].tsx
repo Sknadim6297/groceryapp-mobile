@@ -16,7 +16,7 @@ import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { useToast } from '@/components/ui/AppToast';
 import { colors, fonts, homeLayout, radii, space } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions, useCatalogData } from '@/context/CatalogContext';
 import { useMockCart } from '@/context/MockCartContext';
 import { useShoppingLists } from '@/context/ShoppingListsContext';
 import { isProductInStock } from '@/data/resolveWishlistProducts';
@@ -32,7 +32,8 @@ export default function ShoppingListDetailScreen() {
   const { showToast } = useToast();
   const { id } = useLocalSearchParams<{ id?: string | string[] }>();
   const listId = firstParam(id);
-  const { products, findProduct } = useCatalog();
+  const { products } = useCatalogData();
+  const { findProduct } = useCatalogActions();
   const { addToCart } = useMockCart();
   const { hydrated, getList, addItem, updateItem, removeItem, renameList, deleteList } = useShoppingLists();
   const list = getList(listId);

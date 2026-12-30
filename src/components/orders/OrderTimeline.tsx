@@ -1,11 +1,18 @@
 import { StyleSheet, Text, View } from 'react-native';
 
-import { AppIcon } from '@/components/ui/AppIcon';
-import { colors, fonts, space } from '@/constants/theme';
-import type { OrderTimelineStep } from '@/utils/orderListing';
+import { AppIcon, type AppIconName } from '@/components/ui/AppIcon';
+import { colors, fonts, radii, space } from '@/constants/theme';
+import type { OrderTimelineStep, OrderTimelineStepId } from '@/utils/orderListing';
 
 type OrderTimelineProps = {
   steps: readonly OrderTimelineStep[];
+};
+
+const STEP_ICONS: Record<OrderTimelineStepId, AppIconName> = {
+  placed: 'orders',
+  confirmed: 'check',
+  shipped: 'truck',
+  delivered: 'bag',
 };
 
 export function OrderTimeline({ steps }: OrderTimelineProps) {
@@ -17,26 +24,31 @@ export function OrderTimeline({ steps }: OrderTimelineProps) {
         const current = step.state === 'current';
         const cancelled = step.state === 'cancelled';
         const pending = step.state === 'pending';
+        const iconName: AppIconName = cancelled ? 'close' : STEP_ICONS[step.id] ?? 'orders';
+        const iconColor = cancelled
+          ? colors.danger
+          : done || current
+            ? colors.primaryInk
+            : colors.textSecondary;
+
         return (
           <View key={step.id} style={styles.row}>
             <View style={styles.rail}>
               <View
                 style={[
-                  styles.dot,
-                  done && styles.dotDone,
-                  current && styles.dotCurrent,
-                  cancelled && styles.dotCancelled,
-                  pending && styles.dotPending,
+                  styles.iconBadge,
+                  done && styles.iconBadgeDone,
+                  current && styles.iconBadgeCurrent,
+                  cancelled && styles.iconBadgeCancelled,
+                  pending && styles.iconBadgePending,
                 ]}>
-                {done ? <AppIcon name="check" color={colors.text} size={11} /> : null}
-                {current ? <View style={styles.currentCore} /> : null}
-                {cancelled ? <AppIcon name="close" color={colors.danger} size={11} /> : null}
+                <AppIcon name={iconName} color={iconColor} size={22} />
               </View>
               {!last ? (
                 <View
                   style={[
-                    styles.line,
-                    (done || current) && !cancelled ? styles.lineActive : styles.lineMuted,
+                    styles.connector,
+                    (done || current) && !cancelled ? styles.connectorActive : styles.connectorMuted,
                   ]}
                 />
               ) : null}
@@ -64,7 +76,7 @@ export function OrderTimeline({ steps }: OrderTimelineProps) {
                   {step.at}
                 </Text>
               ) : (
-                <Text style={styles.atMuted}>{pending ? 'Pending' : '—'}</Text>
+                <Text style={styles.atMuted}>{pending ? 'Pending' : cancelled ? '—' : '—'}</Text>
               )}
             </View>
           </View>
@@ -76,77 +88,67 @@ export function OrderTimeline({ steps }: OrderTimelineProps) {
 
 const styles = StyleSheet.create({
   wrap: {
-    paddingTop: 2,
+    paddingTop: 4,
     paddingBottom: 2,
   },
   row: {
     flexDirection: 'row',
-    minHeight: 40,
+    minHeight: 56,
   },
   rail: {
-    width: 22,
+    width: 56,
     alignItems: 'center',
   },
-  dot: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    marginTop: 1,
-    borderWidth: 2,
-    borderColor: '#CBD5E1',
-    backgroundColor: colors.white,
+  iconBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  dotDone: {
-    borderColor: colors.primaryDark,
-    backgroundColor: colors.primary,
-  },
-  dotCurrent: {
-    borderColor: colors.primaryDark,
+    borderWidth: 1.5,
+    borderColor: colors.border,
     backgroundColor: colors.white,
   },
-  currentCore: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: colors.primaryDark,
+  iconBadgeDone: {
+    borderColor: colors.primaryDark,
+    backgroundColor: colors.softYellow,
   },
-  dotCancelled: {
-    borderColor: colors.danger,
-    backgroundColor: '#FEE2E2',
-  },
-  dotPending: {
-    borderColor: '#D1D5DB',
-    backgroundColor: '#F8FAFC',
-  },
-  line: {
-    width: 2,
-    flex: 1,
-    marginVertical: 3,
-    borderRadius: 1,
-  },
-  lineActive: {
+  iconBadgeCurrent: {
+    borderColor: colors.primaryDark,
     backgroundColor: colors.primary,
   },
-  lineMuted: {
+  iconBadgeCancelled: {
+    borderColor: '#FECACA',
+    backgroundColor: '#FEE2E2',
+  },
+  iconBadgePending: {
+    borderColor: '#E5E7EB',
+    backgroundColor: '#F8FAFC',
+  },
+  connector: {
+    width: 2,
+    flex: 1,
+    marginVertical: 4,
+    borderRadius: 1,
+  },
+  connectorActive: {
+    backgroundColor: colors.primaryDark,
+  },
+  connectorMuted: {
     backgroundColor: '#E5E7EB',
   },
   copy: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: space.sm,
-    paddingBottom: 16,
+    minWidth: 0,
     paddingLeft: space.sm,
+    paddingBottom: 18,
+    justifyContent: 'center',
+    gap: 4,
   },
   copyLast: {
-    paddingBottom: 2,
+    paddingBottom: 4,
   },
   copyMain: {
-    flex: 1,
-    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -154,8 +156,8 @@ const styles = StyleSheet.create({
   },
   label: {
     fontFamily: fonts.semibold,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 15,
+    lineHeight: 20,
     color: colors.text,
   },
   labelCurrent: {
@@ -169,9 +171,9 @@ const styles = StyleSheet.create({
     color: colors.danger,
   },
   nowPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.pill,
     backgroundColor: colors.softYellow,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.primaryDark,
@@ -183,8 +185,6 @@ const styles = StyleSheet.create({
     color: colors.primaryInk,
   },
   at: {
-    maxWidth: '42%',
-    textAlign: 'right',
     fontFamily: fonts.medium,
     fontSize: 12,
     lineHeight: 16,

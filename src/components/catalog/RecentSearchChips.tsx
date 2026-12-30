@@ -29,7 +29,11 @@ export function RecentSearchChips({ queries, onSelect, onRemove, onClearAll }: R
           <Text style={styles.clearAll}>Clear all</Text>
         </Pressable>
       </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
+      <ScrollView
+        horizontal
+        keyboardShouldPersistTaps="handled"
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.row}>
         {queries.map((query) => (
           <View key={query.toLowerCase()} style={styles.chip}>
             <Pressable
@@ -60,8 +64,7 @@ export function RecentSearchChips({ queries, onSelect, onRemove, onClearAll }: R
 
 const styles = StyleSheet.create({
   wrap: {
-    marginTop: 8,
-    gap: 6,
+    gap: 8,
   },
   head: {
     flexDirection: 'row',
@@ -69,16 +72,16 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   title: {
-    fontFamily: fonts.medium,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.textSecondary,
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.text,
   },
   clearAll: {
-    fontFamily: fonts.medium,
+    fontFamily: fonts.semibold,
     fontSize: 12,
     lineHeight: 16,
-    color: colors.danger,
+    color: colors.primaryInk,
   },
   row: {
     gap: 8,
@@ -89,12 +92,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     maxWidth: 220,
     borderRadius: radii.pill,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    backgroundColor: colors.white,
-    paddingLeft: 10,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
+    backgroundColor: colors.cream,
+    paddingLeft: 12,
     paddingRight: 4,
-    minHeight: 32,
+    minHeight: 36,
   },
   chipTap: {
     flexDirection: 'row',
@@ -105,7 +108,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   chipLabel: {
-    fontFamily: fonts.regular,
+    fontFamily: fonts.medium,
     fontSize: 13,
     lineHeight: 16,
     color: colors.text,

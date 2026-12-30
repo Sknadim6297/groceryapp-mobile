@@ -11,6 +11,11 @@ import {
   sessionFieldNames,
 } from '@/services/api/interpretCustomerResponse';
 import { isDevOtpEnabled } from '@/services/devOtp';
+import {
+  clearLocalTestingOtp,
+  readLocalTestingOtpFromBody,
+  rememberLocalTestingOtp,
+} from '@/services/localTestingOtp';
 import { nationalMobile } from '@/services/rememberedCustomer';
 import { applyTemporaryUiLogin } from '@/services/temporaryUiLogin';
 import type {
@@ -105,6 +110,12 @@ export async function sendCustomerOtp(mobile: string): Promise<CustomerApiResult
   }
   const response = await postJson(CUSTOMER_API.sendOtp, { Mobile: normalized });
   noteSession(CUSTOMER_API.sendOtp, response.body);
+  const localCode = readLocalTestingOtpFromBody(response.body);
+  if (localCode) {
+    rememberLocalTestingOtp(normalized, localCode);
+  } else {
+    clearLocalTestingOtp(normalized);
+  }
   return withServerMessage(response.status, response.body, 'The server did not accept the OTP request.');
 }
 
@@ -129,6 +140,10 @@ export async function resendCustomerOtp(mobile: string): Promise<CustomerApiResu
   }
   const response = await postJson(CUSTOMER_API.resendOtp, { Mobile: normalized });
   noteSession(CUSTOMER_API.resendOtp, response.body);
+  const localCode = readLocalTestingOtpFromBody(response.body);
+  if (localCode) {
+    rememberLocalTestingOtp(normalized, localCode);
+  }
   return withServerMessage(response.status, response.body, 'The server did not resend a code.');
 }
 
@@ -158,6 +173,9 @@ export async function verifyCustomerOtp(mobile: string, otp: string): Promise<Cu
     return { tone: 'error', message: 'Could not verify this mobile number. Please request a new code.', confirmed: false, next: 'stay' };
   }
   const loginResult = applyTemporaryUiLogin(result, response.body, normalized);
+  if (loginResult.confirmed) {
+    clearLocalTestingOtp(normalized);
+  }
   if (loginResult.confirmed && loginResult.next === 'home') {
     try {
       if (!(await saveVerifiedCustomerCredential(response.body, normalized))) {

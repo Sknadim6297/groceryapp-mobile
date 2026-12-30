@@ -19,7 +19,13 @@ export function NotificationCard({ item, onPress }: NotificationCardProps) {
       style={({ pressed }) => [styles.card, item.isUnread && styles.unread, pressed && styles.pressed]}
       testID={`notification-card-${item.id}`}>
       <View style={styles.thumbWrap}>
-        <CatalogImage source={item.image} style={styles.thumb} contentFit="cover" label={item.title} />
+        {item.image ? (
+          <CatalogImage source={item.image} style={styles.thumb} contentFit="cover" label={item.title} />
+        ) : (
+          <View style={[styles.thumb, styles.thumbFallback]}>
+            <AppIcon name="bell" color={colors.primaryInk} size={22} />
+          </View>
+        )}
         {item.isUnread ? <View style={styles.unreadDot} accessibilityElementsHidden /> : null}
       </View>
 
@@ -72,6 +78,11 @@ const styles = StyleSheet.create({
     borderRadius: 28,
     backgroundColor: colors.softBackground,
     overflow: 'hidden',
+  },
+  thumbFallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.softYellow,
   },
   unreadDot: {
     position: 'absolute',

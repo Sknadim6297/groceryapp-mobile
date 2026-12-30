@@ -16,8 +16,11 @@ type CouponTicketCardProps = {
   collected: boolean;
   expired: boolean;
   applied?: boolean;
+  /** Live store coupons: primary action is Apply (not Collect). */
+  liveMode?: boolean;
   onPress: () => void;
   onCollect: () => void;
+  onApply?: () => void;
 };
 
 export function CouponTicketCard({
@@ -25,13 +28,25 @@ export function CouponTicketCard({
   collected,
   expired,
   applied = false,
+  liveMode = false,
   onPress,
   onCollect,
+  onApply,
 }: CouponTicketCardProps) {
   const tone = COUPON_TONE_COLORS[coupon.tone];
   const art = COUPON_ILLUSTRATIONS[coupon.illustration];
-  const collectDisabled = expired || collected;
-  const collectLabel = expired ? 'Expired' : collected ? 'Collected' : 'Collect';
+  const collectDisabled = liveMode ? expired || applied : expired || collected;
+  const collectLabel = liveMode
+    ? expired
+      ? 'Expired'
+      : applied
+        ? 'Applied'
+        : 'Apply'
+    : expired
+      ? 'Expired'
+      : collected
+        ? 'Collected'
+        : 'Collect';
 
   return (
     <View style={[styles.ticket, expired && styles.ticketExpired]} testID={`coupon-card-${coupon.id}`}>
@@ -70,7 +85,9 @@ export function CouponTicketCard({
               <Text style={styles.meta} numberOfLines={1}>
                 {coupon.expiresAtLabel}
               </Text>
-              {applied ? <Text style={styles.applied}>Applied in preview</Text> : null}
+              {applied ? (
+                <Text style={styles.applied}>{liveMode ? 'Applied to checkout' : 'Applied in preview'}</Text>
+              ) : null}
             </View>
             <Image source={art} style={styles.art} contentFit="contain" pointerEvents="none" />
           </View>
@@ -82,7 +99,13 @@ export function CouponTicketCard({
           accessibilityState={{ disabled: collectDisabled }}
           disabled={collectDisabled}
           hitSlop={6}
-          onPress={onCollect}
+          onPress={() => {
+            if (liveMode) {
+              onApply?.();
+              return;
+            }
+            onCollect();
+          }}
           style={({ pressed }) => [
             styles.collect,
             collectDisabled && styles.collectDisabled,

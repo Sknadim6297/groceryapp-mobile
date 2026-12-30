@@ -20,10 +20,18 @@ export function ProductTrustBadges() {
   const badges = UI_PREVIEW_MODE ? PREVIEW_BADGES : LIVE_BADGES;
   return (
     <View style={styles.row}>
-      {badges.map((badge) => (
-        <View key={badge.label} style={styles.badge}>
-          <AppIcon name={badge.icon} color={colors.primaryInk} size={18} />
-          <Text style={styles.label}>{badge.label}</Text>
+      {badges.map((badge, index) => (
+        <View
+          key={badge.label}
+          style={[styles.badge, index > 0 && styles.divided]}
+          accessible
+          accessibilityLabel={badge.label.replace('\n', ' ')}>
+          <View style={styles.icon}>
+            <AppIcon name={badge.icon} color={colors.primaryInk} size={15} />
+          </View>
+          <Text maxFontSizeMultiplier={1.2} style={styles.label}>
+            {badge.label}
+          </Text>
         </View>
       ))}
     </View>
@@ -33,18 +41,31 @@ export function ProductTrustBadges() {
 const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
-    gap: 8,
+    paddingVertical: 10,
+    borderRadius: radii.md,
+    backgroundColor: colors.cream,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
   },
   badge: {
     flex: 1,
-    minHeight: 72,
-    borderRadius: radii.sm,
-    backgroundColor: colors.softBackground,
+    minWidth: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 6,
-    paddingVertical: 10,
-    gap: 6,
+    paddingHorizontal: 4,
+    gap: 5,
+  },
+  divided: {
+    borderLeftWidth: 1,
+    borderLeftColor: colors.borderWarm,
+  },
+  icon: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.brightYellow,
   },
   label: {
     fontFamily: fonts.medium,

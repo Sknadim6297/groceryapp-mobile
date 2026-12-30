@@ -25,7 +25,7 @@ import { CatalogStatusPanel } from '@/components/ui/CatalogStatusPanel';
 import { ProductGridSkeleton } from '@/components/ui/LoadingSkeleton';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalog, useEnsureCatalog } from '@/context/CatalogContext';
 import { useMockCart } from '@/context/MockCartContext';
 import {
   filterCollectionByChip,
@@ -55,6 +55,7 @@ export function CategoryShoppingScreen({
   seedFilters,
   seedKey,
 }: CategoryShoppingScreenProps) {
+  useEnsureCatalog();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const contentWidth = contentColumnWidth(width);

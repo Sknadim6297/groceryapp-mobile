@@ -110,8 +110,13 @@ export function collectProductImageSources(
   };
 
   push(record.ImageUrl ?? record.imageUrl ?? record.Image ?? record.image ?? record.Photo ?? record.photo);
+  push(record.ProductImageUrl ?? record.productImageUrl);
+  push(record.Image1Url ?? record.image1Url);
   push(record.Image1 ?? record.image1);
   if (!options?.primaryOnly) {
+    push(record.Image2Url ?? record.image2Url);
+    push(record.Image3Url ?? record.image3Url);
+    push(record.Image4Url ?? record.image4Url);
     push(record.Image2 ?? record.image2);
     push(record.Image3 ?? record.image3);
     push(record.Image4 ?? record.image4);

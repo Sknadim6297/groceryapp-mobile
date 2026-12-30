@@ -25,10 +25,14 @@ import {
   fetchCategories,
   fetchProductImages,
   fetchSubcategories,
+  readCategoriesMemorySnapshot,
   type LiveCategoryRecord,
   type LiveSubcategoryRecord,
 } from "@/services/catalogMetaApi";
-import { fetchProducts } from "@/services/productsApi";
+import {
+  fetchProducts,
+  readCatalogMemorySnapshot,
+} from "@/services/productsApi";
 import type { DemoProduct } from "@/types/catalog";
 import {
   liveShelfIdForCategory,
@@ -38,6 +42,7 @@ import {
 import { recyclingKeyForImageUri } from "@/utils/productImageSource";
 
 type CatalogState =
+  | { status: "idle" }
   | { status: "local" }
   | { status: "loading" }
   | { status: "ready"; products: DemoProduct[] }
@@ -52,6 +57,8 @@ type CatalogContextValue = {
   initialLoading: boolean;
   /** Pull/background refresh while previous products stay visible. */
   refreshing: boolean;
+  /** Later catalogue pages are still arriving after the first page painted. */
+  loadingMore: boolean;
   state: CatalogState;
   /**
    * Live products when the API succeeded (or last good cache during refresh/error).
@@ -62,6 +69,8 @@ type CatalogContextValue = {
   /** Categories from GET /api/values/categories (names; images only when small enough). */
   remoteCategories: LiveCategoryRecord[];
   message: string | null;
+  /** Idempotent — shopping screens call this instead of mount-time catalogue load. */
+  ensureCatalogLoaded: () => void;
   refresh: () => Promise<DemoProduct[] | null>;
   findProduct: (id: string) => DemoProduct | undefined;
   listShelves: (requestedId?: string) => ShopShelf[];
@@ -80,6 +89,35 @@ type CatalogContextValue = {
 };
 
 const CatalogContext = createContext<CatalogContextValue | null>(null);
+
+type CatalogDataContextValue = Pick<
+  CatalogContextValue,
+  | "hydrated"
+  | "initialLoading"
+  | "refreshing"
+  | "loadingMore"
+  | "state"
+  | "products"
+  | "remoteCategories"
+  | "message"
+>;
+
+type CatalogActionsContextValue = Pick<
+  CatalogContextValue,
+  | "liveEnabled"
+  | "ensureCatalogLoaded"
+  | "refresh"
+  | "findProduct"
+  | "listShelves"
+  | "relatedProducts"
+  | "loadProductGalleryImages"
+  | "loadSubcategories"
+>;
+
+const CatalogDataContext = createContext<CatalogDataContextValue | null>(null);
+const CatalogActionsContext = createContext<CatalogActionsContextValue | null>(
+  null,
+);
 
 const LIVE_SHELF_ID = "live-catalogue";
 
@@ -200,17 +238,76 @@ function buildLiveShelves(
 export function CatalogProvider({ children }: { children: ReactNode }) {
   const liveEnabled = LIVE_CATALOGUE_CONNECTED;
   const [state, setState] = useState<CatalogState>(
-    liveEnabled ? { status: "loading" } : { status: "local" },
+    liveEnabled ? { status: "idle" } : { status: "local" },
   );
   const [hydrated, setHydrated] = useState(!liveEnabled);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [remoteCategories, setRemoteCategories] = useState<
     LiveCategoryRecord[]
   >([]);
   const requestId = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const catalogActivated = useRef(false);
+  const hydratedRef = useRef(hydrated);
+  const stateRef = useRef(state);
+  hydratedRef.current = hydrated;
+  stateRef.current = state;
+  const productsRef = useRef<DemoProduct[]>([]);
   const galleryInFlight = useRef(new Map<string, Promise<ImageSource[]>>());
   const subcategoryCache = useRef(new Map<string, LiveSubcategoryRecord[]>());
   const subcategoryInFlight = useRef(new Map<string, Promise<LiveSubcategoryRecord[]>>());
+
+  const applyProductPage = useCallback(
+    (
+      requestToken: number,
+      controller: AbortController,
+      products: DemoProduct[],
+      meta: { page: number; hasMore: boolean },
+    ) => {
+      if (requestToken !== requestId.current || controller.signal.aborted) {
+        return;
+      }
+      productsRef.current = products;
+      setLoadingMore(meta.hasMore);
+      setState((prev) => {
+        if (meta.page === 1) {
+          return { status: "ready", products };
+        }
+        if (prev.status === "ready" || prev.status === "refreshing") {
+          return { ...prev, status: "ready", products };
+        }
+        return { status: "ready", products };
+      });
+      if (meta.page === 1) {
+        setHydrated(true);
+      }
+    },
+    [],
+  );
+
+  const continueCatalogPages = useCallback(
+    async (requestToken: number, controller: AbortController) => {
+      const result = await fetchProducts(PRODUCTS_COMPANY, {
+        signal: controller.signal,
+        startPage: 2,
+        seedProducts: productsRef.current,
+        onPage: (products, meta) =>
+          applyProductPage(requestToken, controller, products, meta),
+      });
+
+      if (requestToken !== requestId.current || controller.signal.aborted) {
+        return;
+      }
+
+      setLoadingMore(false);
+      if (result.ok) {
+        productsRef.current = result.products;
+        setState({ status: "ready", products: result.products });
+        setHydrated(true);
+      }
+    },
+    [applyProductPage],
+  );
 
   const refresh = useCallback(async (): Promise<DemoProduct[] | null> => {
     if (!LIVE_CATALOGUE_CONNECTED) {
@@ -219,6 +316,8 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
       setHydrated(true);
       return listCatalogProducts();
     }
+
+    catalogActivated.current = true;
 
     // Latest-request-wins: cancel any in-flight catalogue download.
     abortRef.current?.abort();
@@ -229,42 +328,37 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
     subcategoryCache.current.clear();
     subcategoryInFlight.current.clear();
 
+    const memoryProducts = readCatalogMemorySnapshot(PRODUCTS_COMPANY);
+    const memoryCategories = readCategoriesMemorySnapshot(PRODUCTS_COMPANY);
+    if (memoryProducts) {
+      productsRef.current = memoryProducts;
+      setState({ status: "ready", products: memoryProducts });
+      setHydrated(true);
+    }
+    if (memoryCategories) {
+      setRemoteCategories(memoryCategories);
+    }
+
     setState((prev) => {
-      const cached = productsFromState(prev);
+      const fromPrev = productsFromState(prev);
+      const cached = fromPrev.length > 0 ? fromPrev : (memoryProducts ?? []);
       if (cached.length > 0) {
-        // Never clear cards while refresh runs.
         return { status: "refreshing", products: cached };
       }
       return { status: "loading" };
     });
 
-    // Incremental pages: paint page 1 ASAP, merge later pages without one giant download.
+    const categoriesPromise = fetchCategories(PRODUCTS_COMPANY, {
+      signal: controller.signal,
+    });
+
+    // Page 1 first so Home can appear before the rest of the catalogue downloads.
     const result = await fetchProducts(PRODUCTS_COMPANY, {
       signal: controller.signal,
       force: true,
-      onPage: (products, meta) => {
-        if (id !== requestId.current || controller.signal.aborted) {
-          return;
-        }
-        setState((prev) => {
-          const prior = productsFromState(prev);
-          // First page (or empty store): leave loading once we have a definitive page-1 result.
-          if (meta.page === 1) {
-            return { status: "ready", products };
-          }
-          // Later pages: replace with accumulated list from the fetcher (already deduped).
-          if (prev.status === "ready" || prev.status === "refreshing") {
-            if (prior.length === products.length && prior[0]?.id === products[0]?.id) {
-              return prev;
-            }
-            return { ...prev, status: "ready", products };
-          }
-          return { status: "ready", products };
-        });
-        if (meta.page === 1) {
-          setHydrated(true);
-        }
-      },
+      maxPages: 1,
+      onPage: (products, meta) =>
+        applyProductPage(id, controller, products, meta),
     });
 
     if (id !== requestId.current || controller.signal.aborted) {
@@ -272,6 +366,25 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
     }
 
     if (result.ok === false && result.cancelled) {
+      setLoadingMore(false);
+      setState((prev) => {
+        const kept = productsFromState(prev);
+        if (kept.length > 0) {
+          return prev.status === "loading" ? { status: "ready", products: kept } : prev;
+        }
+        return { status: "idle" };
+      });
+      if (productsRef.current.length === 0) {
+        catalogActivated.current = false;
+      }
+      void categoriesPromise.then((categoriesResult) => {
+        if (id !== requestId.current || controller.signal.aborted) {
+          return;
+        }
+        if (categoriesResult.ok) {
+          setRemoteCategories(categoriesResult.categories);
+        }
+      });
       return null;
     }
 
@@ -282,24 +395,54 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
         products: productsFromState(prev),
       }));
       setHydrated(true);
-      return null;
-    }
-
-    setState({ status: "ready", products: result.products });
-    setHydrated(true);
-
-    void fetchCategories(PRODUCTS_COMPANY, { signal: controller.signal }).then(
-      (categoriesResult) => {
+      setLoadingMore(false);
+      void categoriesPromise.then((categoriesResult) => {
         if (id !== requestId.current || controller.signal.aborted) {
           return;
         }
         if (categoriesResult.ok) {
           setRemoteCategories(categoriesResult.categories);
         }
-      },
-    );
+      });
+      return null;
+    }
+
+    productsRef.current = result.products;
+    setState({ status: "ready", products: result.products });
+    setHydrated(true);
+
+    if (result.hasMore) {
+      setLoadingMore(true);
+      void continueCatalogPages(id, controller);
+    } else {
+      setLoadingMore(false);
+    }
+
+    void categoriesPromise.then((categoriesResult) => {
+      if (id !== requestId.current || controller.signal.aborted) {
+        return;
+      }
+      if (categoriesResult.ok) {
+        setRemoteCategories(categoriesResult.categories);
+      }
+    });
     return result.products;
-  }, []);
+  }, [applyProductPage, continueCatalogPages]);
+
+  const ensureCatalogLoaded = useCallback(() => {
+    if (!LIVE_CATALOGUE_CONNECTED) {
+      return;
+    }
+    const awaitingFirstPaint =
+      stateRef.current.status === "idle" &&
+      !hydratedRef.current &&
+      productsFromState(stateRef.current).length === 0;
+    if (catalogActivated.current && !awaitingFirstPaint) {
+      return;
+    }
+    catalogActivated.current = true;
+    void refresh();
+  }, [refresh]);
 
   const loadProductGalleryImages = useCallback(
     async (productId: string): Promise<ImageSource[]> => {
@@ -395,89 +538,121 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const liveProductsRef = useRef<DemoProduct[]>([]);
+  const liveEnabledRef = useRef(liveEnabled);
+
   useEffect(() => {
-    // Mount bootstrap: load live catalogue once. refresh() owns request sequencing/abort.
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- intentional initial fetch
-    void refresh();
+    liveProductsRef.current = productsFromState(state);
+    liveEnabledRef.current = liveEnabled;
+  }, [liveEnabled, state]);
+
+  useEffect(() => {
     return () => {
       abortRef.current?.abort();
     };
-  }, [refresh]);
+  }, []);
 
-  const value = useMemo<CatalogContextValue>(() => {
+  const findProduct = useCallback((id: string) => {
+    const needle = String(id ?? "").trim();
+    if (!needle) {
+      return undefined;
+    }
+    if (liveEnabledRef.current) {
+      return liveProductsRef.current.find((product) => product.id === needle);
+    }
+    return findDemoProduct(needle);
+  }, []);
+
+  const listShelves = useCallback((requestedId?: string) => {
+    if (liveEnabledRef.current) {
+      const liveProducts = liveProductsRef.current;
+      return liveProducts.length > 0
+        ? buildLiveShelves(liveProducts, requestedId)
+        : [];
+    }
+    return listShopShelves(requestedId);
+  }, []);
+
+  const relatedProducts = useCallback(
+    (productId: string, limit = 4) => {
+      if (liveEnabledRef.current) {
+        const liveProducts = liveProductsRef.current;
+        const current = liveProducts.find((product) => product.id === productId);
+        const sameCategory = current?.category
+          ? liveProducts.filter(
+              (product) =>
+                product.id !== productId &&
+                product.category === current.category,
+            )
+          : [];
+        const related =
+          sameCategory.length > 0
+            ? sameCategory.slice(0, limit)
+            : liveProducts
+                .filter((product) => product.id !== productId)
+                .slice(0, limit);
+        const shelfName = current?.category ?? "All products";
+        const shelfId = current?.category
+          ? liveShelfIdForCategory(current.category)
+          : LIVE_SHELF_ID;
+        return { shelfId, shelfName, products: related };
+      }
+      return relatedCatalogProducts(productId, limit);
+    },
+    [],
+  );
+
+  const dataValue = useMemo<CatalogDataContextValue>(() => {
     const liveProducts = productsFromState(state);
-    const products = liveEnabled ? liveProducts : listCatalogProducts();
-    const hasLiveProducts = liveProducts.length > 0;
-
     return {
-      liveEnabled,
       hydrated,
-      initialLoading: liveEnabled && state.status === "loading",
+      initialLoading:
+        liveEnabled &&
+        (state.status === "loading" ||
+          (state.status === "idle" && !hydrated)),
       refreshing: state.status === "refreshing",
+      loadingMore,
       state,
-      products,
+      products: liveEnabled ? liveProducts : listCatalogProducts(),
       remoteCategories: liveEnabled ? remoteCategories : [],
       message: state.status === "error" ? state.message : null,
+    };
+  }, [hydrated, liveEnabled, loadingMore, remoteCategories, state]);
+
+  const actionsValue = useMemo<CatalogActionsContextValue>(
+    () => ({
+      liveEnabled,
+      ensureCatalogLoaded,
       refresh,
+      findProduct,
+      listShelves,
+      relatedProducts,
       loadProductGalleryImages,
       loadSubcategories,
-      findProduct: (id) => {
-        const needle = String(id ?? "").trim();
-        if (!needle) {
-          return undefined;
-        }
-        if (liveEnabled) {
-          return liveProducts.find((product) => product.id === needle);
-        }
-        return findDemoProduct(needle);
-      },
-      listShelves: (requestedId) => {
-        if (liveEnabled) {
-          return hasLiveProducts
-            ? buildLiveShelves(liveProducts, requestedId)
-            : [];
-        }
-        return listShopShelves(requestedId);
-      },
-      relatedProducts: (productId, limit = 4) => {
-        if (liveEnabled) {
-          const current = liveProducts.find(
-            (product) => product.id === productId,
-          );
-          const sameCategory = current?.category
-            ? liveProducts.filter(
-                (product) =>
-                  product.id !== productId &&
-                  product.category === current.category,
-              )
-            : [];
-          const related =
-            sameCategory.length > 0
-              ? sameCategory.slice(0, limit)
-              : liveProducts
-                  .filter((product) => product.id !== productId)
-                  .slice(0, limit);
-          const shelfName = current?.category ?? "All products";
-          const shelfId = current?.category
-            ? liveShelfIdForCategory(current.category)
-            : LIVE_SHELF_ID;
-          return { shelfId, shelfName, products: related };
-        }
-        return relatedCatalogProducts(productId, limit);
-      },
-    };
-  }, [
-    hydrated,
-    liveEnabled,
-    loadProductGalleryImages,
-    loadSubcategories,
-    refresh,
-    remoteCategories,
-    state,
-  ]);
+    }),
+    [
+      ensureCatalogLoaded,
+      findProduct,
+      listShelves,
+      liveEnabled,
+      loadProductGalleryImages,
+      loadSubcategories,
+      refresh,
+      relatedProducts,
+    ],
+  );
+
+  const value = useMemo<CatalogContextValue>(
+  () => ({ ...actionsValue, ...dataValue }),
+    [actionsValue, dataValue],
+  );
 
   return (
-    <CatalogContext.Provider value={value}>{children}</CatalogContext.Provider>
+    <CatalogActionsContext.Provider value={actionsValue}>
+      <CatalogDataContext.Provider value={dataValue}>
+        <CatalogContext.Provider value={value}>{children}</CatalogContext.Provider>
+      </CatalogDataContext.Provider>
+    </CatalogActionsContext.Provider>
   );
 }
 
@@ -487,4 +662,32 @@ export function useCatalog(): CatalogContextValue {
     throw new Error("useCatalog must be used within CatalogProvider");
   }
   return value;
+}
+
+/** Catalogue rows and status — avoids re-rendering consumers that only need actions. */
+export function useCatalogData(): CatalogDataContextValue {
+  const value = useContext(CatalogDataContext);
+  if (!value) {
+    throw new Error("useCatalogData must be used within CatalogProvider");
+  }
+  return value;
+}
+
+/** Stable catalogue actions — safe for order/history screens during catalogue refresh. */
+export function useCatalogActions(): CatalogActionsContextValue {
+  const value = useContext(CatalogActionsContext);
+  if (!value) {
+    throw new Error("useCatalogActions must be used within CatalogProvider");
+  }
+  return value;
+}
+
+/** Triggers deferred live catalogue load for shopping surfaces only. */
+export function useEnsureCatalog(): void {
+  const { liveEnabled, ensureCatalogLoaded } = useCatalogActions();
+  useEffect(() => {
+    if (liveEnabled) {
+      ensureCatalogLoaded();
+    }
+  }, [ensureCatalogLoaded, liveEnabled]);
 }

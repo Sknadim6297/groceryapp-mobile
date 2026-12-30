@@ -1,4 +1,4 @@
-import type { SupportCategory, SupportFaqItem } from '@/data/supportFaq';
+import type { SupportFaqItem } from '@/types/supportFaq';
 
 export function normalizeSupportQuery(query: string): string {
   return query.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -6,7 +6,7 @@ export function normalizeSupportQuery(query: string): string {
 
 export function filterSupportFaqs(
   items: readonly SupportFaqItem[],
-  options: { query?: string; category?: SupportCategory | 'all' },
+  options: { query?: string; category?: string | 'all' },
 ): SupportFaqItem[] {
   const category = options.category ?? 'all';
   const needle = normalizeSupportQuery(options.query ?? '');

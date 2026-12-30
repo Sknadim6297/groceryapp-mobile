@@ -6,15 +6,22 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppIcon } from '@/components/ui/AppIcon';
 import { colors, control, fonts, space } from '@/constants/theme';
+import { navigateBackOrReplace } from '@/navigation/safeBack';
 
 export const APP_SCREEN_HEADER_HEIGHT = 52;
 
 type AppScreenHeaderProps = {
   title: string;
-  /** Defaults to router.back(), or replace(fallbackHref) when there is no history. */
+  /** Defaults to goBack, or replace(fallbackHref) when there is no history. */
   onBack?: () => void;
   fallbackHref?: Href;
   showBack?: boolean;
+  /**
+   * When true, always `replace(fallbackHref)` instead of popping.
+   * Use after `router.replace` flows (e.g. post-checkout order details) so hardware/header
+   * back never dispatches an unhandled GO_BACK.
+   */
+  preferFallback?: boolean;
   right?: ReactNode;
   /** Accessibility label for the back control. */
   backAccessibilityLabel?: string;
@@ -31,6 +38,7 @@ export function AppScreenHeader({
   onBack,
   fallbackHref = '/home',
   showBack = true,
+  preferFallback = false,
   right,
   backAccessibilityLabel = 'Go back',
   titleWeight = 'semibold',
@@ -42,11 +50,11 @@ export function AppScreenHeader({
       onBack();
       return;
     }
-    if (router.canGoBack()) {
-      router.back();
+    if (preferFallback) {
+      router.replace(fallbackHref);
       return;
     }
-    router.replace(fallbackHref);
+    navigateBackOrReplace(fallbackHref);
   }
 
   return (

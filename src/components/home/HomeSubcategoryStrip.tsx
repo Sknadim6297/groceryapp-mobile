@@ -9,6 +9,13 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import Animated, {
+  interpolateColor,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 
 import {
   CATALOG_CIRCLE_SIZE,
@@ -16,9 +23,11 @@ import {
   CatalogCircleChip,
 } from '@/components/home/CatalogCircleChip';
 import { SectionHeader } from '@/components/home/SectionHeader';
+import { AppIcon } from '@/components/ui/AppIcon';
+import { easeOut, Reveal } from '@/components/ui/Motion';
 import { HOME_ALL_CATEGORY } from '@/constants/homeCatalogBrowse';
 import { colors, fonts, homeLayout, radii, shadow } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions, useCatalogData } from '@/context/CatalogContext';
 import { useOptionalHomeCatalogBrowse } from '@/context/HomeCatalogBrowseContext';
 import { mergeRemoteCategoriesIntoTree } from '@/services/catalogMetaApi';
 import type { LiveSubcategoryRecord } from '@/services/catalogMetaApi';
@@ -51,7 +60,8 @@ type GridTile = {
 export function HomeSubcategoryStrip() {
   const { width } = useWindowDimensions();
   const browse = useOptionalHomeCatalogBrowse();
-  const { liveEnabled, loadSubcategories, listShelves, products, remoteCategories } = useCatalog();
+  const { products, remoteCategories } = useCatalogData();
+  const { liveEnabled, loadSubcategories, listShelves } = useCatalogActions();
   const [rows, setRows] = useState<LiveSubcategoryRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -203,6 +213,19 @@ export function HomeSubcategoryStrip() {
     }));
   }, [rows, selected]);
 
+  // The panel warms up when a specific category is in focus.
+  const reduced = useReducedMotion();
+  const tint = useSharedValue(0);
+  const scoped = selected !== null && !isAll;
+  useEffect(() => {
+    const target = scoped ? 1 : 0;
+    tint.set(reduced ? target : withTiming(target, { duration: 360, easing: easeOut }));
+  }, [reduced, scoped, tint]);
+  const tintStyle = useAnimatedStyle(() => ({
+    backgroundColor: interpolateColor(tint.get(), [0, 1], [colors.white, colors.softYellow]),
+    borderColor: interpolateColor(tint.get(), [0, 1], [colors.borderWarm, colors.primary]),
+  }));
+
   if (!liveEnabled || !selected) {
     return null;
   }
@@ -229,11 +252,12 @@ export function HomeSubcategoryStrip() {
 
   return (
     <View style={styles.section} testID="home-subcategory-strip">
-      <View style={styles.card}>
-        <View style={styles.headerWrap}>
+      <Animated.View style={[styles.card, tintStyle]}>
+        <Reveal replayKey={selected.id} offset={6} style={styles.headerWrap}>
           <SectionHeader
             title={heading}
-            actionLabel={viewAllLabel}
+            actionLabel="View All"
+            actionAccessibilityLabel={isAll ? viewAllLabel : undefined}
             onViewAll={() =>
               isAll
                 ? router.push('/shop')
@@ -243,10 +267,12 @@ export function HomeSubcategoryStrip() {
                   })
             }
           />
-        </View>
+        </Reveal>
 
         {loading ? (
           <ScrollView
+            accessibilityLabel="Loading subcategories"
+            accessibilityState={{ busy: true }}
             horizontal
             nestedScrollEnabled
             showsHorizontalScrollIndicator={false}
@@ -266,11 +292,13 @@ export function HomeSubcategoryStrip() {
             onPress={retry}
             accessibilityRole="button"
             accessibilityLabel="Retry loading subcategories"
-            style={styles.statusWrap}>
+            style={[styles.statusWrap, styles.errorWrap]}>
+            <AppIcon name="refresh" color={colors.danger} size={16} />
             <Text style={styles.error}>{error}</Text>
           </Pressable>
         ) : tiles.length === 0 ? (
           <View style={styles.statusWrap}>
+            <AppIcon name="orders" color={colors.textSecondary} size={16} />
             <Text style={styles.empty} accessibilityRole="text">
               {isAll
                 ? 'No subcategories published yet for this store.'
@@ -279,25 +307,27 @@ export function HomeSubcategoryStrip() {
           </View>
         ) : (
           <ScrollView
+            key={selected.id}
             horizontal
             nestedScrollEnabled
             showsHorizontalScrollIndicator={false}
             decelerationRate="fast"
             contentContainerStyle={styles.row}>
-            {tiles.map((tile) => (
-              <CatalogCircleChip
-                key={tile.id}
-                label={tile.name}
-                image={tile.image}
-                size={circleSize}
-                pastel="muted"
-                onPress={() => openTile(tile)}
-                testID={`home-subcategory-${tile.id}`}
-              />
+            {tiles.map((tile, index) => (
+              <Reveal key={tile.id} index={index} offset={14}>
+                <CatalogCircleChip
+                  label={tile.name}
+                  image={tile.image}
+                  size={circleSize}
+                  pastel={isAll ? 'muted' : 'cream'}
+                  onPress={() => openTile(tile)}
+                  testID={`home-subcategory-${tile.id}`}
+                />
+              </Reveal>
             ))}
           </ScrollView>
         )}
-      </View>
+      </Animated.View>
     </View>
   );
 }
@@ -309,11 +339,11 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: colors.white,
-    borderRadius: radii.md,
+    borderRadius: radii.sheet,
     borderWidth: 1,
-    borderColor: colors.borderSubtle,
-    paddingVertical: 14,
-    gap: 12,
+    borderColor: colors.borderWarm,
+    paddingVertical: 16,
+    gap: 10,
     ...shadow.soft,
   },
   headerWrap: {
@@ -325,19 +355,32 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 12,
     paddingRight: 18,
+    paddingTop: 4,
     paddingBottom: 2,
   },
   statusWrap: {
-    paddingHorizontal: 14,
-    paddingBottom: 4,
+    marginHorizontal: 14,
+    minHeight: 48,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: radii.sm,
+    backgroundColor: colors.surfaceMuted,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  errorWrap: {
+    backgroundColor: colors.dangerSoft,
   },
   empty: {
+    flex: 1,
     fontFamily: fonts.regular,
     fontSize: 13,
     lineHeight: 18,
     color: colors.textSecondary,
   },
   error: {
+    flex: 1,
     fontFamily: fonts.medium,
     fontSize: 13,
     lineHeight: 18,

@@ -14,6 +14,28 @@ export const LIVE_API_BASE_URL = (
 
 export const API_BASE_URL = LIVE_API_BASE_URL;
 
+export const RETURNS_API = {
+  reasons: '/api/values/returns/reasons',
+  eligibility: '/api/values/returns/eligibility',
+  eligibleOrders: '/api/values/returns/eligible-orders',
+  returns: '/api/values/returns',
+  orderItems: (orderId: string) => `/api/values/returns/orders/${encodeURIComponent(orderId)}/items`,
+  returnDetail: (returnNumber: string) => `/api/values/returns/${encodeURIComponent(returnNumber)}`,
+  cancel: (returnNumber: string) => `/api/values/returns/${encodeURIComponent(returnNumber)}/cancel`,
+  stageAttachment: '/api/values/returns/attachments/stage',
+} as const;
+
+export const SUPPORT_API = {
+  settings: '/api/values/support/settings',
+  faqCategories: '/api/values/support/faq-categories',
+  faqs: '/api/values/support/faqs',
+  issueCategories: '/api/values/support/issue-categories',
+  tickets: '/api/values/support/tickets',
+  orders: '/api/values/support/orders',
+  ticketsByOrder: '/api/values/support/tickets/by-order',
+  attachments: '/api/values/support/attachments',
+} as const;
+
 export const CUSTOMER_API = {
   register: '/api/values/customer/register',
   update: '/api/values/customer/update',
@@ -46,6 +68,7 @@ export const SUBCATEGORIES_API = {
 } as const;
 
 export const PRODUCT_IMAGES_API = {
+  /** Pass `includeBase64=false` for URL map; default on server remains Base64 for ERP. */
   list: '/api/values/productimages',
 } as const;
 
@@ -74,6 +97,19 @@ export const PAYMENT_API = {
 export const ORDERS_API = {
   summary: '/api/values/CustomerOrderSummary',
   details: '/api/values/GetOrderDetails',
+  tracking: '/api/values/GetOrderTracking',
+} as const;
+
+export const TRANSACTIONS_API = {
+  list: '/api/values/GetCustomerTransactions',
+} as const;
+
+export const NOTIFICATIONS_API = {
+  list: '/api/values/GetCustomerNotifications',
+  markRead: '/api/values/MarkNotificationRead',
+  markAllRead: '/api/values/MarkAllNotificationsRead',
+  clear: '/api/values/ClearCustomerNotifications',
+  registerDevice: '/api/values/RegisterCustomerDevice',
 } as const;
 
 export const CUSTOMER_CART_API = {

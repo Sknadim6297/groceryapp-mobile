@@ -21,6 +21,8 @@ export type DemoTransaction = {
   status: TransactionStatus;
   kind: TransactionKind;
   orderId?: string;
+  returnNumber?: string;
+  refundNumber?: string;
   note: string;
 };
 

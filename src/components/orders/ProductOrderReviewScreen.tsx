@@ -25,7 +25,7 @@ import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions } from '@/context/CatalogContext';
 import { useCustomerProfile } from '@/context/CustomerProfileContext';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
 import { useProductReviews } from '@/context/ProductReviewsContext';
@@ -50,7 +50,7 @@ export function ProductOrderReviewScreen() {
   const { width } = useWindowDimensions();
   const contentWidth = Math.min(width, homeLayout.maxWidth);
   const { showToast } = useToast();
-  const { findProduct } = useCatalog();
+  const { findProduct } = useCatalogActions();
   const { findOrder } = usePreviewSession();
   const { submitReview } = useProductReviews();
   const { profile } = useCustomerProfile();
@@ -258,7 +258,9 @@ export function ProductOrderReviewScreen() {
                       <CatalogImage
                         source={line.product.image}
                         style={styles.thumb}
-                        contentFit="cover"
+                        contentFit="contain"
+                        framed
+                        inset={3}
                         label={line.product.name}
                       />
                       <View style={styles.productCopy}>

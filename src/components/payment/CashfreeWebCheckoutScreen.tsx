@@ -207,11 +207,11 @@ export function CashfreeWebCheckoutScreen() {
   if (LIVE_CASHFREE_CHECKOUT_BLOCKED) {
     return (
       <View style={styles.screen}>
-        <AppScreenHeader title="Secure Payment" fallbackHref="/payment" />
+        <AppScreenHeader title="Secure Payment" fallbackHref="/checkout" preferFallback />
         <View style={styles.empty}>
           <Text style={styles.emptyTitle}>Online payments paused</Text>
           <Text style={styles.emptyBody}>{LIVE_PAYMENT_BLOCKED_MESSAGE}</Text>
-          <PrimaryButton label="Back to Payment" showArrow={false} onPress={() => router.replace('/payment')} />
+          <PrimaryButton label="Back to Checkout" showArrow={false} onPress={() => router.replace('/checkout')} />
         </View>
       </View>
     );
@@ -220,11 +220,11 @@ export function CashfreeWebCheckoutScreen() {
   if (!orderId || !paymentSessionId || !html) {
     return (
       <View style={styles.screen}>
-        <AppScreenHeader title="Secure Payment" fallbackHref="/payment" />
+        <AppScreenHeader title="Secure Payment" fallbackHref="/checkout" preferFallback />
         <View style={styles.empty}>
           <Text style={styles.emptyTitle}>Checkout unavailable</Text>
           <Text style={styles.emptyBody}>Missing payment session. Return to payment and try again.</Text>
-          <PrimaryButton label="Back to Payment" showArrow={false} onPress={() => router.replace('/payment')} />
+          <PrimaryButton label="Back to Checkout" showArrow={false} onPress={() => router.replace('/checkout')} />
         </View>
       </View>
     );
@@ -234,7 +234,7 @@ export function CashfreeWebCheckoutScreen() {
 
   return (
     <View style={styles.screen}>
-      <AppScreenHeader title="Secure Payment" fallbackHref="/payment" />
+      <AppScreenHeader title="Secure Payment" fallbackHref="/checkout" preferFallback />
       <View style={styles.webWrap}>
         {loading && !confirming ? (
           <View style={styles.loading}>

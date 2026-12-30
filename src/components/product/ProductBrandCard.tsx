@@ -1,14 +1,17 @@
 import { router } from 'expo-router';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import { CatalogImage } from '@/components/home/CatalogImage';
 import { AppIcon } from '@/components/ui/AppIcon';
+import { PressScale } from '@/components/ui/Motion';
 import { colors, fonts, radii, shadow } from '@/constants/theme';
 import type { DemoBrand } from '@/types/catalog';
 import { brandInitials } from '@/utils/brandIdentity';
 
 type ProductBrandCardProps = {
   brand: DemoBrand;
+  /** Number of catalogue products from this brand. */
+  count?: number;
 };
 
 function hasUsableBrandArtwork(brand: DemoBrand): boolean {
@@ -24,11 +27,23 @@ function hasUsableBrandArtwork(brand: DemoBrand): boolean {
   );
 }
 
+export function openBrandListing(brand: string) {
+  router.push({
+    pathname: '/shop',
+    params: {
+      brand,
+      category: undefined,
+      parent: undefined,
+      sub: undefined,
+    },
+  });
+}
+
 /**
  * PDP brand explore row — only when the product has a real catalogue Brand.
  * Navigates to brand-scoped Shop listing.
  */
-export function ProductBrandCard({ brand }: ProductBrandCardProps) {
+export function ProductBrandCard({ brand, count }: ProductBrandCardProps) {
   const artwork = hasUsableBrandArtwork(brand);
   const initialsFallback = (
     <Text style={styles.markLetter} accessibilityElementsHidden>
@@ -37,21 +52,12 @@ export function ProductBrandCard({ brand }: ProductBrandCardProps) {
   );
 
   return (
-    <Pressable
+    <PressScale
       accessibilityRole="button"
       accessibilityLabel={`${brand.name}. Explore all products.`}
-      onPress={() =>
-        router.push({
-          pathname: '/shop',
-          params: {
-            brand: brand.name,
-            category: undefined,
-            parent: undefined,
-            sub: undefined,
-          },
-        })
-      }
-      style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+      onPress={() => openBrandListing(brand.name)}
+      pressedScale={0.98}
+      style={styles.card}
       testID="product-brand-card">
       <View style={styles.markFrame}>
         <View style={styles.markPad}>
@@ -61,6 +67,8 @@ export function ProductBrandCard({ brand }: ProductBrandCardProps) {
               label={brand.name}
               style={styles.mark}
               contentFit="contain"
+              framed
+              inset={4}
               identityKey={brand.id}
               errorFallback={initialsFallback}
             />
@@ -71,46 +79,50 @@ export function ProductBrandCard({ brand }: ProductBrandCardProps) {
         <Text numberOfLines={1} style={styles.name}>
           {brand.name}
         </Text>
-        <Text style={styles.subtitle}>Explore all products</Text>
+        <Text style={styles.subtitle}>{count && count > 1 ? `Explore all ${count} products` : 'Explore all products'}</Text>
       </View>
-      <AppIcon name="chevron" color={colors.textSecondary} size={18} />
-    </Pressable>
+      <View style={styles.go}>
+        <AppIcon name="chevron" color={colors.primaryInk} size={16} strokeWidth={2.2} />
+      </View>
+    </PressScale>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
-    marginHorizontal: 16,
-    marginTop: 12,
-    marginBottom: 4,
     paddingHorizontal: 12,
     paddingVertical: 12,
-    borderRadius: radii.md,
+    borderRadius: radii.lg,
     backgroundColor: colors.white,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    ...shadow.soft,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
-  pressed: {
-    opacity: 0.82,
+  go: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.softYellow,
   },
   markFrame: {
     width: 48,
     height: 48,
     borderRadius: 24,
     overflow: 'hidden',
-    backgroundColor: colors.cream,
+    backgroundColor: colors.white,
     borderWidth: 1,
     borderColor: colors.borderWarm,
     alignItems: 'center',
     justifyContent: 'center',
-    ...shadow.soft,
   },
   markPad: {
-    width: '78%',
-    height: '78%',
+    width: '100%',
+    height: '100%',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -129,7 +141,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   name: {
-    fontFamily: fonts.semibold,
+    fontFamily: fonts.bold,
     fontSize: 15,
     lineHeight: 20,
     color: colors.text,

@@ -24,6 +24,7 @@
       "developmentClient": false,
       "environment": "preview",
       "env": {
+        "EXPO_DEV_CLIENT": "0",
         "EXPO_PUBLIC_UI_PREVIEW": "on",
         "EXPO_PUBLIC_API_BASE_URL": "https://api.jeepci.com",
         "EXPO_PUBLIC_DEV_OTP": "off",
@@ -40,12 +41,23 @@
       "developmentClient": false,
       "environment": "production",
       "env": {
+        "EXPO_DEV_CLIENT": "0",
         "EXPO_PUBLIC_UI_PREVIEW": "off",
         "EXPO_PUBLIC_API_BASE_URL": "https://api.jeepci.com",
         "EXPO_PUBLIC_DEV_OTP": "off",
         "EXPO_PUBLIC_PRODUCTS_COMPANY": "8787888888",
         "EXPO_PUBLIC_CASHFREE_ENV": "sandbox",
         "EXPO_PUBLIC_ENABLE_REAL_PAYMENTS": "off"
+      },
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "release-apk-arm64": {
+      "extends": "release-apk",
+      "env": {
+        "EXPO_DEV_CLIENT": "0",
+        "EXPO_ANDROID_BUILD_ARCHS": "arm64-v8a"
       },
       "android": {
         "buildType": "apk"
@@ -59,6 +71,7 @@
       "developmentClient": false,
       "environment": "preview",
       "env": {
+        "EXPO_DEV_CLIENT": "0",
         "EXPO_PUBLIC_UI_PREVIEW": "off",
         "EXPO_PUBLIC_API_BASE_URL": "https://api.jeepci.com",
         "EXPO_PUBLIC_DEV_OTP": "off",
@@ -75,6 +88,7 @@
       "developmentClient": false,
       "environment": "production",
       "env": {
+        "EXPO_DEV_CLIENT": "0",
         "EXPO_PUBLIC_UI_PREVIEW": "off",
         "EXPO_PUBLIC_API_BASE_URL": "https://api.jeepci.com",
         "EXPO_PUBLIC_DEV_OTP": "off",

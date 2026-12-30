@@ -1,40 +1,40 @@
 import { isRunningInExpoGo } from 'expo';
 import Constants from 'expo-constants';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import MapView, { PROVIDER_DEFAULT, PROVIDER_GOOGLE, type Region } from 'react-native-maps';
 
 import { MapCrashBoundary } from '@/components/location/MapCrashBoundary';
-import type { DeliveryMapHandle, MapRegion } from '@/components/location/mapRegion';
-import { GOOGLE_MAPS_ATTRIBUTION } from '@/constants/mapStyle';
-import { colors, fonts } from '@/constants/theme';
+import type {
+  DeliveryMapHandle,
+  DeliveryMapProps,
+  MapFallbackInfo,
+  MapRegion,
+} from '@/components/location/mapRegion';
+import { MapLoading, MapUnavailable } from '@/components/location/MapStatus';
 import { canMountGoogleMapView } from '@/utils/googleMapsConfig';
 
-type DeliveryMapProps = {
-  /** Used only on first mount. Later moves must go through animateToRegion. */
-  initialRegion: MapRegion;
-  onRegionChangeComplete: (region: MapRegion, isGesture: boolean | undefined) => void;
-  /** Only enable after foreground location permission is granted. */
-  showsUserLocation?: boolean;
-  /** Fires once when the customer starts dragging the map (lifts the center pin). */
-  onDragStart?: () => void;
-  onAvailabilityChange?: (available: boolean) => void;
-};
+const MAP_READY_TIMEOUT_MS = 25_000;
 
 /** Expo Go never embeds this app's AndroidManifest Maps key. */
 const isExpoGo = isRunningInExpoGo();
 
-function MapFallback() {
-  return (
-    <View style={styles.fallback} accessibilityRole="summary">
-      <Text style={styles.fallbackTitle}>Map unavailable</Text>
-      <Text style={styles.fallbackBody}>
-        Use search or the current-location button to choose your delivery address.
-      </Text>
-      <Text style={styles.fallbackHint}>Your selected address will be saved for checkout.</Text>
-      <Text style={styles.attribution}>{GOOGLE_MAPS_ATTRIBUTION}</Text>
-    </View>
-  );
+type FailureReason = 'no-key' | 'timeout' | 'crash';
+
+/** Technical causes stay in the developer console; customers only see MapUnavailable. */
+function logFailure(reason: FailureReason) {
+  if (!__DEV__) {
+    return;
+  }
+  const detail =
+    reason === 'no-key'
+      ? isExpoGo
+        ? 'Expo Go cannot load this project’s Google Maps Android key. Use a development build (npx expo run:android).'
+        : 'This build has no com.google.android.geo.API_KEY. Set GOOGLE_MAPS_ANDROID_API_KEY and rebuild.'
+      : reason === 'timeout'
+        ? 'MapView did not become ready within 25s (network, Play Services or Maps SDK).'
+        : 'react-native-maps crashed while mounting.';
+  console.info(`[DeliveryMap] ${detail}`);
 }
 
 export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(function DeliveryMap(
@@ -44,15 +44,19 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
     showsUserLocation = false,
     onDragStart,
     onAvailabilityChange,
+    onLoadingChange,
+    renderFallback,
   },
   ref,
 ) {
   const mapRef = useRef<MapView | null>(null);
-  const [frozenInitial] = useState(() => initialRegion);
+  const [mountRegion, setMountRegion] = useState(initialRegion);
   const [crashed, setCrashed] = useState(false);
   const [mapReady, setMapReady] = useState(false);
   const [loadTimedOut, setLoadTimedOut] = useState(false);
   const pendingCamera = useRef<{ region: MapRegion; duration: number } | null>(null);
+  /** Latest camera, so a retry reopens where the customer was. */
+  const latestRegion = useRef(initialRegion);
   const gestureActive = useRef(false);
   // iOS uses Apple Maps (no key, works in Expo Go). Android uses Google Maps with the Maps SDK key.
   const useAppleMaps = Platform.OS === 'ios';
@@ -60,27 +64,40 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
     useAppleMaps ||
     canMountGoogleMapView(Platform.OS, Constants.expoConfig?.extra, { isExpoGo });
 
+  const failure: FailureReason | null = !hasMapsKey
+    ? 'no-key'
+    : crashed
+      ? 'crash'
+      : loadTimedOut
+        ? 'timeout'
+        : null;
+
   useEffect(() => {
-    if (!hasMapsKey || crashed || loadTimedOut) {
+    if (failure) {
+      logFailure(failure);
+      onLoadingChange?.(false);
       onAvailabilityChange?.(false);
       return;
     }
     if (mapReady) {
+      onLoadingChange?.(false);
       onAvailabilityChange?.(true);
       return;
     }
 
     onAvailabilityChange?.(false);
-    const timeout = setTimeout(() => {
-      setLoadTimedOut(true);
-      onAvailabilityChange?.(false);
-    }, 15_000);
+    onLoadingChange?.(true);
+    const timeout = setTimeout(() => setLoadTimedOut(true), MAP_READY_TIMEOUT_MS);
     return () => clearTimeout(timeout);
-  }, [crashed, hasMapsKey, loadTimedOut, mapReady, onAvailabilityChange]);
+  }, [failure, mapReady, onAvailabilityChange, onLoadingChange]);
 
   useImperativeHandle(ref, () => ({
     animateToRegion(region, duration) {
-      if (!hasMapsKey || crashed || loadTimedOut) {
+      if (!hasMapsKey) {
+        return;
+      }
+      latestRegion.current = region;
+      if (failure) {
         return;
       }
       if (!mapReady) {
@@ -95,8 +112,29 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
     },
   }));
 
-  if (!hasMapsKey || crashed || loadTimedOut) {
-    return <MapFallback />;
+  if (failure) {
+    const info: MapFallbackInfo =
+      failure === 'no-key'
+        ? { reason: 'unsupported' }
+        : {
+            reason: 'load',
+            retry: () => {
+              pendingCamera.current = null;
+              gestureActive.current = false;
+              setMountRegion(latestRegion.current);
+              setMapReady(false);
+              setCrashed(false);
+              setLoadTimedOut(false);
+            },
+          };
+    return renderFallback ? renderFallback(info) : <MapUnavailable {...info} />;
+  }
+
+  function beginGesture() {
+    if (!gestureActive.current) {
+      gestureActive.current = true;
+      onDragStart?.();
+    }
   }
 
   return (
@@ -106,10 +144,12 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
           ref={mapRef}
           style={StyleSheet.absoluteFill}
           provider={useAppleMaps ? PROVIDER_DEFAULT : PROVIDER_GOOGLE}
-          initialRegion={frozenInitial as Region}
+          initialRegion={mountRegion as Region}
           showsUserLocation={showsUserLocation}
           showsMyLocationButton={false}
           showsCompass={false}
+          toolbarEnabled={false}
+          moveOnMarkerPress={false}
           onMapReady={() => {
             setLoadTimedOut(false);
             setMapReady(true);
@@ -117,73 +157,39 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
             pendingCamera.current = null;
             if (pending) {
               requestAnimationFrame(() => {
-                mapRef.current?.animateToRegion(pending.region as Region, pending.duration);
+                try {
+                  mapRef.current?.animateToRegion(pending.region as Region, pending.duration);
+                } catch {
+                  // Keep the screen usable if the native camera rejects moves.
+                }
               });
             }
           }}
           rotateEnabled={false}
           pitchEnabled={false}
-          onPanDrag={() => {
-            if (!gestureActive.current) {
-              onDragStart?.();
+          onRegionChangeStart={(_region, details) => {
+            // Covers pinch and double-tap zoom, which never fire onPanDrag.
+            if (!useAppleMaps && details?.isGesture) {
+              beginGesture();
             }
-            gestureActive.current = true;
           }}
+          onPanDrag={beginGesture}
           onRegionChangeComplete={(region, details) => {
             // Google Maps reports pinch/double-tap zoom as gestures too; pan-drag is the fallback.
             const isGesture = details?.isGesture ?? gestureActive.current;
             gestureActive.current = false;
-            onRegionChangeComplete(
-              {
-                latitude: region.latitude,
-                longitude: region.longitude,
-                latitudeDelta: region.latitudeDelta,
-                longitudeDelta: region.longitudeDelta,
-              },
-              isGesture,
-            );
+            const next: MapRegion = {
+              latitude: region.latitude,
+              longitude: region.longitude,
+              latitudeDelta: region.latitudeDelta,
+              longitudeDelta: region.longitudeDelta,
+            };
+            latestRegion.current = next;
+            onRegionChangeComplete(next, isGesture);
           }}
         />
+        {mapReady ? null : <MapLoading />}
       </View>
     </MapCrashBoundary>
   );
-});
-
-const styles = StyleSheet.create({
-  fallback: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-    gap: 8,
-    backgroundColor: colors.softBackground,
-  },
-  fallbackTitle: {
-    fontFamily: fonts.bold,
-    fontSize: 16,
-    color: colors.text,
-    textAlign: 'center',
-  },
-  fallbackBody: {
-    fontFamily: fonts.medium,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.textSecondary,
-    textAlign: 'center',
-  },
-  fallbackHint: {
-    fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.textSecondary,
-    textAlign: 'center',
-  },
-  attribution: {
-    marginTop: 12,
-    fontFamily: fonts.regular,
-    fontSize: 11,
-    lineHeight: 14,
-    color: colors.textSecondary,
-    textAlign: 'center',
-  },
 });

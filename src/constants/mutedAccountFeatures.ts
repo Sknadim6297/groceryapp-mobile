@@ -5,7 +5,7 @@
 export const MUTED_ACCOUNT_FEATURES = {
   wallet: true,
   inviteFriends: true,
-  /** Saved cards / Payment Methods account screen (`/my-payment`). Live checkout `/payment` stays on. */
+  /** Saved cards / Payment Methods account screen (`/my-payment`). Live checkout stays on `/checkout`. */
   savedCards: true,
 } as const;
 

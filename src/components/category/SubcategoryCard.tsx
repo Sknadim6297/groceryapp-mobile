@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
-import { CatalogImage } from '@/components/home/CatalogImage';
+import { CatalogImage, CATALOG_IMAGE_INSET, CATALOG_IMAGE_INSET_COMPACT } from '@/components/home/CatalogImage';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { colors, fonts } from '@/constants/theme';
 import { formatItemCount } from '@/utils/subcategorySearch';
@@ -27,7 +27,10 @@ export function SubcategoryCard({ subcategory, onPress }: SubcategoryCardProps) 
           source={subcategory.image}
           label={subcategory.name}
           contentFit="contain"
+          framed
+          inset={compact ? CATALOG_IMAGE_INSET_COMPACT : CATALOG_IMAGE_INSET}
           style={styles.imageFill}
+          identityKey={subcategory.id}
         />
       </View>
 
@@ -81,18 +84,18 @@ const styles = StyleSheet.create({
   },
   imageFrame: {
     width: '100%',
-    aspectRatio: 1.15,
+    aspectRatio: 1,
     borderRadius: 14,
-    backgroundColor: colors.softYellow,
+    backgroundColor: colors.white,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
     marginBottom: 8,
-    padding: 8,
   },
   imageFrameCompact: {
     borderRadius: 12,
-    padding: 6,
     marginBottom: 6,
   },
   imageFill: {

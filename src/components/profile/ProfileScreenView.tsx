@@ -186,7 +186,7 @@ export function ProfileScreenView() {
           />
           <OptionRow
             icon="ticket"
-            title="Promocodes & Coupons"
+            title="Coupon Code"
             onPress={() => router.push('/coupons')}
           />
           <OptionRow
@@ -206,7 +206,7 @@ export function ProfileScreenView() {
           />
           <OptionRow
             icon="chat"
-            title="Complaints"
+            title="My Requests"
             onPress={() => router.push(accountRoutes.complaints)}
           />
           <OptionRow

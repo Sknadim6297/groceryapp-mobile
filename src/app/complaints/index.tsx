@@ -1,97 +1,98 @@
-import { router } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AccountScreenShell } from '@/components/account/AccountScreenShell';
 import { AccountSectionCard } from '@/components/account/AccountSectionCard';
-import { DemoBanner } from '@/components/preview/DemoBanner';
+import { SupportStatusBadge } from '@/components/support/SupportStatusBadge';
 import { AppIcon } from '@/components/ui/AppIcon';
-import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
-import { UI_PREVIEW_MODE } from '@/constants/preview';
+import { EmptyState } from '@/components/ui/EmptyState';
 import { colors, fonts, radii, space } from '@/constants/theme';
+import { useAuthSession } from '@/context/AuthSessionContext';
+import { canEnterTemporaryUi } from '@/services/temporaryUiLogin';
 import { accountRoutes, complaintDetailsHref } from '@/navigation/accountRoutes';
 import { profileRoutes } from '@/navigation/profileRoutes';
-import {
-  activateDeviceComplaintStore,
-  loadComplaints,
-} from '@/services/complaintStore';
-import {
-  COMPLAINT_CATEGORY_LABELS,
-  COMPLAINT_STATUS_LABELS,
-  type DeviceComplaint,
-} from '@/types/complaints';
+import { fetchSupportTickets } from '@/services/supportTicketsApi';
+import type { SupportTicketSummary } from '@/types/supportTicket';
+
+function formatWhen(iso: string) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
 
 export default function ComplaintsListScreen() {
-  const [hydrated, setHydrated] = useState(false);
-  const [items, setItems] = useState<DeviceComplaint[]>([]);
+  const { session } = useAuthSession();
+  const signedIn = canEnterTemporaryUi(session);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [items, setItems] = useState<SupportTicketSummary[]>([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      if (!UI_PREVIEW_MODE) {
-        if (!cancelled) {
+  const load = useCallback(
+    async (nextPage: number, append: boolean) => {
+      if (!signedIn) {
+        setItems([]);
+        setError('Sign in to view your support requests.');
+        setLoading(false);
+        return;
+      }
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      const result = await fetchSupportTickets(undefined, nextPage, 15);
+      if (append) setLoadingMore(false);
+      else setLoading(false);
+      if (!result.ok) {
+        if (!append) {
           setItems([]);
-          setHydrated(true);
+          setError(result.message);
         }
         return;
       }
-      if (Platform.OS !== 'web') {
-        await activateDeviceComplaintStore();
-      }
-      const next = await loadComplaints();
-      if (cancelled) {
-        return;
-      }
-      setItems(next);
-      setHydrated(true);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+      setError(null);
+      setPage(result.page);
+      setHasMore(result.hasMore);
+      setItems((current) => (append ? [...current, ...result.items] : result.items));
+    },
+    [signedIn],
+  );
 
-  if (!hydrated) {
-    return (
-      <View style={styles.loading}>
-        <ActivityIndicator color={colors.primaryInk} />
-      </View>
-    );
-  }
+  useFocusEffect(
+    useCallback(() => {
+      void load(1, false);
+    }, [load]),
+  );
 
   return (
     <AccountScreenShell
-      title="Help & Support"
+      title="My requests"
       fallbackHref={profileRoutes.help}
       footer={
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Raise a complaint"
+          accessibilityLabel="Raise a support request"
           onPress={() => router.push(accountRoutes.complaintNew)}
           style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
           testID="complaints-raise">
-          <Text style={styles.primaryLabel}>Raise a Complaint</Text>
+          <Text style={styles.primaryLabel}>New request</Text>
         </Pressable>
       }>
-      {UI_PREVIEW_MODE ? (
-        <DemoBanner message="Demo complaints stay on this device — ticket IDs are local, not from a support backend." />
-      ) : (
-        <BackendStatusBanner
-          title="Complaints Backend Integration Pending"
-          badgeLabel="Coming Soon"
-          icon="chat"
-          message="A live support ticketing API is not published yet. You can inspect the complaint workflow UI and FAQs, while live ticket submissions remain disabled."
-        />
-      )}
-
       <View style={styles.hero}>
         <View style={styles.heroIcon}>
           <AppIcon name="headset" color={colors.primaryInk} size={28} />
         </View>
         <Text style={styles.heroTitle}>We’re here to help</Text>
         <Text style={styles.heroBody}>
-          {UI_PREVIEW_MODE
-            ? 'Browse FAQs, chat in preview, or file a local complaint record when something goes wrong with an order.'
-            : 'Browse Help Center FAQs, preview Support Chat, or review the complaint workflow.'}
+          Track order issues, payments, and app questions. Our team replies on your request thread.
         </Text>
       </View>
 
@@ -99,63 +100,69 @@ export default function ComplaintsListScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Open FAQs"
-          onPress={() => router.push(accountRoutes.help)}
+          onPress={() => router.push(profileRoutes.help)}
           style={({ pressed }) => [styles.quick, pressed && styles.pressed]}>
           <AppIcon name="help" color={colors.primaryInk} size={18} />
           <Text style={styles.quickLabel}>Help topics & FAQs</Text>
           <AppIcon name="chevron" color={colors.textSecondary} size={18} />
         </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={UI_PREVIEW_MODE ? 'Open live chat preview' : 'Open support chat'}
-          onPress={() => router.push('/support/chat')}
-          style={({ pressed }) => [styles.quick, pressed && styles.pressed]}>
-          <AppIcon name="chat" color={colors.primaryInk} size={18} />
-          <Text style={styles.quickLabel}>
-            {UI_PREVIEW_MODE ? 'Live chat (preview)' : 'Support chat (coming soon)'}
-          </Text>
-          <AppIcon name="chevron" color={colors.textSecondary} size={18} />
-        </Pressable>
       </AccountSectionCard>
 
-      <AccountSectionCard title="My complaints">
-        {items.length === 0 ? (
+      <AccountSectionCard title="My requests">
+        {loading ? (
+          <View style={styles.centered} testID="complaints-loading">
+            <ActivityIndicator color={colors.primaryInk} />
+          </View>
+        ) : error ? (
+          <EmptyState title="Could not load requests" body={error} />
+        ) : items.length === 0 ? (
           <View style={styles.empty} testID="complaints-empty">
-            <Text style={styles.emptyTitle}>No complaints yet</Text>
+            <Text style={styles.emptyTitle}>No requests yet</Text>
             <Text style={styles.emptyBody}>
-              {UI_PREVIEW_MODE
-                ? 'When you raise a complaint, it will appear here with a local reference ID.'
-                : 'Your support tickets will sync here once the live complaints API is published.'}
+              When you raise a support request, it appears here with a ticket number and status updates.
             </Text>
           </View>
         ) : (
-          items.map((item) => (
-            <Pressable
-              key={item.id}
-              accessibilityRole="button"
-              accessibilityLabel={`Complaint ${item.subject}`}
-              onPress={() => router.push(complaintDetailsHref(item.id))}
-              style={({ pressed }) => [styles.ticket, pressed && styles.pressed]}
-              testID={`complaint-row-${item.id}`}>
-              <View style={styles.ticketTop}>
-                <Text style={styles.ticketId}>{item.id}</Text>
-                <View style={styles.statusPill}>
-                  <Text style={styles.statusLabel}>{COMPLAINT_STATUS_LABELS[item.status]}</Text>
+          <>
+            {items.map((item) => (
+              <Pressable
+                key={item.ticketNumber}
+                accessibilityRole="button"
+                accessibilityLabel={`Request ${item.subject}`}
+                onPress={() => router.push(complaintDetailsHref(item.ticketNumber))}
+                style={({ pressed }) => [styles.ticket, pressed && styles.pressed]}
+                testID={`complaint-row-${item.ticketNumber}`}>
+                <View style={styles.ticketTop}>
+                  <View style={styles.ticketIdRow}>
+                    {(item.unreadAgentMessages ?? 0) > 0 ? <View style={styles.unreadDot} /> : null}
+                    <Text style={styles.ticketId}>{item.ticketNumber}</Text>
+                  </View>
+                  <SupportStatusBadge status={item.status} />
                 </View>
-              </View>
-              <Text style={styles.ticketSubject} numberOfLines={1}>
-                {item.subject}
-              </Text>
-              <Text style={styles.ticketMeta}>
-                {COMPLAINT_CATEGORY_LABELS[item.category]} ·{' '}
-                {new Date(item.createdAt).toLocaleDateString('en-IN', {
-                  day: 'numeric',
-                  month: 'short',
-                  year: 'numeric',
-                })}
-              </Text>
-            </Pressable>
-          ))
+                <Text style={styles.ticketSubject} numberOfLines={1}>
+                  {item.subject}
+                </Text>
+                <Text style={styles.ticketMeta}>
+                  {item.category}
+                  {item.orderId ? ` · Order ${item.orderId}` : ''}
+                </Text>
+                <Text style={styles.ticketMeta}>Updated {formatWhen(item.updatedAtUtc)}</Text>
+              </Pressable>
+            ))}
+            {hasMore ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Load more requests"
+                onPress={() => void load(page + 1, true)}
+                style={styles.loadMore}>
+                {loadingMore ? (
+                  <ActivityIndicator color={colors.primaryInk} />
+                ) : (
+                  <Text style={styles.loadMoreLabel}>Load more</Text>
+                )}
+              </Pressable>
+            ) : null}
+          </>
         )}
       </AccountSectionCard>
     </AccountScreenShell>
@@ -163,16 +170,10 @@ export default function ComplaintsListScreen() {
 }
 
 const styles = StyleSheet.create({
-  loading: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.warmBackground,
-  },
   hero: {
     alignItems: 'center',
-    gap: 8,
-    paddingVertical: 4,
+    gap: space.sm,
+    paddingVertical: space.md,
   },
   heroIcon: {
     width: 56,
@@ -193,22 +194,29 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     color: colors.textSecondary,
     textAlign: 'center',
+    paddingHorizontal: space.md,
   },
   quick: {
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    minHeight: 48,
+    paddingVertical: 8,
   },
   quickLabel: {
     flex: 1,
     fontFamily: fonts.semibold,
-    fontSize: 14,
+    fontSize: 15,
     color: colors.text,
   },
+  centered: {
+    paddingVertical: 28,
+    alignItems: 'center',
+  },
   empty: {
+    paddingVertical: 20,
     gap: 6,
-    paddingVertical: 4,
+    alignItems: 'center',
   },
   emptyTitle: {
     fontFamily: fonts.bold,
@@ -220,13 +228,12 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 18,
     color: colors.textSecondary,
+    textAlign: 'center',
   },
   ticket: {
-    borderRadius: radii.md,
-    backgroundColor: colors.warmBackground,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    padding: space.md,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
     gap: 4,
   },
   ticketTop: {
@@ -235,24 +242,25 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 8,
   },
+  ticketIdRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+  },
+  unreadDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.primaryInk,
+  },
   ticketId: {
     fontFamily: fonts.medium,
     fontSize: 12,
     color: colors.textSecondary,
   },
-  statusPill: {
-    borderRadius: 999,
-    backgroundColor: colors.softYellow,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  statusLabel: {
-    fontFamily: fonts.semibold,
-    fontSize: 11,
-    color: colors.primaryInk,
-  },
   ticketSubject: {
-    fontFamily: fonts.semibold,
+    fontFamily: fonts.bold,
     fontSize: 15,
     color: colors.text,
   },
@@ -261,19 +269,31 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textSecondary,
   },
+  loadMore: {
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingTop: 8,
+  },
+  loadMoreLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 14,
+    color: colors.primaryInk,
+  },
   primaryBtn: {
-    minHeight: 52,
-    borderRadius: radii.md,
+    minHeight: 50,
+    borderRadius: radii.pill,
     backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
+    marginHorizontal: space.lg,
   },
   primaryLabel: {
     fontFamily: fonts.bold,
-    fontSize: 15,
+    fontSize: 16,
     color: colors.text,
   },
   pressed: {
-    opacity: 0.8,
+    opacity: 0.82,
   },
 });

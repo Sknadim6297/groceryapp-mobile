@@ -1,31 +1,20 @@
 import {
   createElement,
+  Fragment,
   forwardRef,
   useEffect,
   useImperativeHandle,
   useRef,
   useState,
 } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
 
 import {
   type DeliveryMapHandle,
-  type MapRegion,
+  type DeliveryMapProps,
+  type MapFallbackInfo,
   zoomFromLatitudeDelta,
 } from '@/components/location/mapRegion';
-import { GOOGLE_MAPS_ATTRIBUTION } from '@/constants/mapStyle';
-import { colors, fonts } from '@/constants/theme';
-
-type DeliveryMapProps = {
-  /** Used only on first mount. Later moves must go through animateToRegion. */
-  initialRegion: MapRegion;
-  onRegionChangeComplete: (region: MapRegion, isGesture: boolean | undefined) => void;
-  /** Only enable after foreground location permission is granted. */
-  showsUserLocation?: boolean;
-  /** Fires once when the customer starts dragging the map (lifts the center pin). */
-  onDragStart?: () => void;
-  onAvailabilityChange?: (available: boolean) => void;
-};
+import { MapLoading, MapUnavailable } from '@/components/location/MapStatus';
 
 type GoogleMapsNamespace = {
   Map: new (
@@ -104,22 +93,13 @@ function loadGoogleMapsScript(apiKey: string): Promise<GoogleMapsNamespace> {
         reject(new Error('Google Maps failed to initialize'));
       }
     };
-    script.onerror = () => reject(new Error('Google Maps script failed to load'));
+    script.onerror = () => {
+      // Drop the dead tag so a retry requests the script again.
+      script.remove();
+      reject(new Error('Google Maps script failed to load'));
+    };
     document.head.appendChild(script);
   });
-}
-
-function MapFallback() {
-  return (
-    <View style={styles.fallback} accessibilityRole="summary">
-      <Text style={styles.fallbackTitle}>Map unavailable</Text>
-      <Text style={styles.fallbackBody}>
-        Use search or the current-location button to choose your delivery address.
-      </Text>
-      <Text style={styles.fallbackHint}>Your selected address will be saved for checkout.</Text>
-      <Text style={styles.attribution}>{GOOGLE_MAPS_ATTRIBUTION}</Text>
-    </View>
-  );
 }
 
 /**
@@ -133,6 +113,8 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
     showsUserLocation: _showsUserLocation = false,
     onDragStart,
     onAvailabilityChange,
+    onLoadingChange,
+    renderFallback,
   },
   ref,
 ) {
@@ -143,6 +125,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
   const onRegionChangeCompleteRef = useRef(onRegionChangeComplete);
   const programmaticUntil = useRef(0);
   const [failed, setFailed] = useState(false);
+  const [ready, setReady] = useState(false);
   const [missingKey] = useState(() => !googleMapsApiKey());
 
   const onDragStartRef = useRef(onDragStart);
@@ -154,6 +137,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
 
   useImperativeHandle(ref, () => ({
     animateToRegion(region, duration) {
+      initialRegionRef.current = region;
       const map = mapRef.current;
       if (!map) {
         return;
@@ -167,6 +151,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
   useEffect(() => {
     if (typeof document === 'undefined' || missingKey || !container) {
       onAvailabilityChange?.(false);
+      onLoadingChange?.(!missingKey && !failed);
       return;
     }
 
@@ -176,6 +161,7 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
     let map: GoogleMapInstance | null = null;
 
     onAvailabilityChange?.(false);
+    onLoadingChange?.(true);
     void (async () => {
       try {
         const maps = await loadGoogleMapsScript(googleMapsApiKey());
@@ -193,11 +179,14 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
           fullscreenControl: false,
         });
         mapRef.current = map;
+        setReady(true);
+        onLoadingChange?.(false);
         onAvailabilityChange?.(true);
 
         let userGesture = false;
         dragListener = maps.event.addListener(map, 'dragstart', () => {
           userGesture = true;
+          programmaticUntil.current = 0;
           onDragStartRef.current?.();
         });
         idleListener = maps.event.addListener(map, 'idle', () => {
@@ -210,19 +199,19 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
           const isGesture = userGesture && !isProgrammatic;
           userGesture = false;
           const latitudeDelta = 360 / 2 ** Math.min(20, Math.max(1, zoom));
-          onRegionChangeCompleteRef.current(
-            {
-              latitude: center.lat(),
-              longitude: center.lng(),
-              latitudeDelta,
-              longitudeDelta: latitudeDelta,
-            },
-            isGesture,
-          );
+          const next = {
+            latitude: center.lat(),
+            longitude: center.lng(),
+            latitudeDelta,
+            longitudeDelta: latitudeDelta,
+          };
+          initialRegionRef.current = next;
+          onRegionChangeCompleteRef.current(next, isGesture);
         });
       } catch {
         if (!cancelled) {
           onAvailabilityChange?.(false);
+          onLoadingChange?.(false);
           setFailed(true);
         }
       }
@@ -235,62 +224,33 @@ export const DeliveryMap = forwardRef<DeliveryMapHandle, DeliveryMapProps>(funct
       mapRef.current = null;
       onAvailabilityChange?.(false);
     };
-  }, [missingKey, container, onAvailabilityChange]);
+  }, [failed, missingKey, container, onAvailabilityChange, onLoadingChange]);
 
-  if (missingKey) {
-    return <MapFallback />;
+  if (missingKey || failed) {
+    const info: MapFallbackInfo = missingKey
+      ? { reason: 'unsupported' }
+      : {
+          reason: 'load',
+          retry: () => {
+            setReady(false);
+            setFailed(false);
+          },
+        };
+    return renderFallback ? renderFallback(info) : <MapUnavailable {...info} />;
   }
 
-  if (failed) {
-    return <MapFallback />;
-  }
-
-  return createElement('div', {
-    ref: setContainer,
-    style: {
-      position: 'absolute',
-      inset: 0,
-      width: '100%',
-      height: '100%',
-    },
-  });
-});
-
-const styles = StyleSheet.create({
-  fallback: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-    gap: 8,
-    backgroundColor: colors.softBackground,
-  },
-  fallbackTitle: {
-    fontFamily: fonts.bold,
-    fontSize: 16,
-    color: colors.text,
-    textAlign: 'center',
-  },
-  fallbackBody: {
-    fontFamily: fonts.medium,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.textSecondary,
-    textAlign: 'center',
-  },
-  fallbackHint: {
-    fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.textSecondary,
-    textAlign: 'center',
-  },
-  attribution: {
-    marginTop: 12,
-    fontFamily: fonts.regular,
-    fontSize: 11,
-    lineHeight: 14,
-    color: colors.textSecondary,
-    textAlign: 'center',
-  },
+  return (
+    <Fragment>
+      {createElement('div', {
+        ref: setContainer,
+        style: {
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+        },
+      })}
+      {ready ? null : <MapLoading />}
+    </Fragment>
+  );
 });

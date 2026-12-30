@@ -1,4 +1,13 @@
+import fs from 'fs';
+import path from 'path';
 import type { ConfigContext, ExpoConfig } from 'expo/config';
+
+// Shared with react-native.config.js and release autolinking plugin.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const releaseBuildEnv = require('./plugins/releaseBuildEnv') as {
+  shouldIncludeDevClient: () => boolean;
+  resolveAndroidBuildArchs: () => string[] | undefined;
+};
 
 type ExpoPlugin = NonNullable<ExpoConfig['plugins']>[number];
 
@@ -39,6 +48,28 @@ function resolveGoogleMapsKeys() {
   return { android: envValue('GOOGLE_MAPS_ANDROID_API_KEY') };
 }
 
+function resolveGoogleServicesFile(): string | undefined {
+  const configured = envValue('GOOGLE_SERVICES_JSON');
+  if (configured) {
+    return configured;
+  }
+  // Default path (gitignored). Present only after you drop Firebase console download here.
+  return './google-services.json';
+}
+
+function withNotificationsPlugin(plugins: ExpoConfig['plugins']): ExpoPlugin[] {
+  const next = withoutPlugin(plugins, 'expo-notifications');
+  next.push([
+    'expo-notifications',
+    {
+      icon: './assets/images/android-icon-monochrome.png',
+      color: '#FFD633',
+      defaultChannel: 'order-updates',
+    },
+  ]);
+  return next;
+}
+
 function withGoogleMapsPlugin(plugins: ExpoConfig['plugins']): ExpoPlugin[] {
   const { android } = resolveGoogleMapsKeys();
   const cleaned = withoutPlugin(
@@ -60,14 +91,45 @@ function withReleaseSigningPlugin(plugins: ExpoConfig['plugins']): ExpoPlugin[] 
   return next;
 }
 
+function withWindowsNativeStagingPlugin(plugins: ExpoConfig['plugins']): ExpoPlugin[] {
+  const next = withoutPlugin(plugins, './plugins/withAndroidWindowsNativeStaging');
+  next.push('./plugins/withAndroidWindowsNativeStaging');
+  return next;
+}
+
+function shouldIncludeDevClient(): boolean {
+  return releaseBuildEnv.shouldIncludeDevClient();
+}
+
+function withDevClientPlugin(plugins: ExpoConfig['plugins']): ExpoPlugin[] {
+  const next = withoutPlugin(plugins ?? [], 'expo-dev-client');
+  if (shouldIncludeDevClient()) {
+    next.unshift('expo-dev-client');
+  }
+  return next;
+}
+
+function withReleaseAutolinkingPlugin(config: ExpoConfig): ExpoConfig {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const withAndroidReleaseAutolinking = require('./plugins/withAndroidReleaseAutolinking');
+  return withAndroidReleaseAutolinking(config);
+}
+
 export default ({ config }: ConfigContext): ExpoConfig => {
   const name = config.name ?? 'Mayapur Bazaar';
   const slug = config.slug ?? 'GroceryApp';
   const { android } = resolveGoogleMapsKeys();
+  const googleServicesFile = resolveGoogleServicesFile();
+  const googleServicesExists = Boolean(
+    googleServicesFile && fs.existsSync(path.resolve(__dirname, googleServicesFile)),
+  );
   const cashfreeEnvironment =
     envValue('EXPO_PUBLIC_CASHFREE_ENV').toLowerCase() === 'production' ? 'production' : 'sandbox';
   const realPaymentsEnabled = ['on', 'true', '1', 'yes'].includes(
     envValue('EXPO_PUBLIC_ENABLE_REAL_PAYMENTS').toLowerCase(),
+  );
+  const mapsProxyEnabled = ['on', 'true', '1', 'yes'].includes(
+    envValue('EXPO_PUBLIC_MAPS_PROXY').toLowerCase(),
   );
 
   const extra = {
@@ -82,6 +144,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
      * aborts on Android ("API key not found").
      */
     googleMapsAndroidConfigured: Boolean(android),
+    /** True only when google-services.json exists at config time (FCM / Expo push). */
+    googleServicesFileConfigured: googleServicesExists,
+    mapsProxyEnabled,
     /** Cashfree: native PG SDK when linked, official WebView session checkout otherwise. */
     cashfreeCheckoutMode: 'native-with-webview-fallback',
     cashfreeEnvironment,
@@ -106,10 +171,13 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     '-dontwarn com.google.android.gms.**',
   ].join('\n');
 
+  const buildArchs = releaseBuildEnv.resolveAndroidBuildArchs();
   const androidBuildProps = {
     enableMinifyInReleaseBuilds: true,
     enableShrinkResourcesInReleaseBuilds: true,
+    enablePngCrunchInReleaseBuilds: true,
     enableBundleCompression: true,
+    ...(buildArchs ? { buildArchs } : {}),
     extraProguardRules: nativeSdkKeepRules,
   };
 
@@ -123,9 +191,12 @@ export default ({ config }: ConfigContext): ExpoConfig => {
           },
         }
       : {}),
+    ...(googleServicesExists && googleServicesFile
+      ? { googleServicesFile }
+      : {}),
   };
 
-  return {
+  const baseConfig: ExpoConfig = {
     ...config,
     name,
     slug,
@@ -133,9 +204,18 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       ...androidWithMaps,
       package: config.android?.package ?? 'com.groceryapp.mayapurbazaar',
     },
-    plugins: withReleaseSigningPlugin(
-      withAndroidBuildProperties(withGoogleMapsPlugin(config.plugins), androidBuildProps),
+    plugins: withWindowsNativeStagingPlugin(
+      withReleaseSigningPlugin(
+        withAndroidBuildProperties(
+          withNotificationsPlugin(
+            withGoogleMapsPlugin(withDevClientPlugin(config.plugins)),
+          ),
+          androidBuildProps,
+        ),
+      ),
     ),
     extra,
   };
+
+  return withReleaseAutolinkingPlugin(baseConfig);
 };

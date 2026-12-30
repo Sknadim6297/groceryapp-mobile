@@ -1,60 +1,85 @@
-  // Lazy full-quality gallery: original Image1 and Image2–4 load only on product detail.
+// Lazy full-quality gallery: original Image1 and Image2–4 load only on product detail.
+import * as Clipboard from 'expo-clipboard';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Platform, Pressable, ScrollView, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
-import { ProductCard } from '@/components/home/ProductCard';
-import { productCardWidth, productColumns } from '@/components/home/productLayout';
+import { ShopEmptyState, type ShopEmptyAction } from '@/components/catalog/ShopCategoryNav';
+import { ShopHeader } from '@/components/catalog/ShopHeader';
+import { ProductSection } from '@/components/home/ProductSection';
 import { ProductAccordion } from '@/components/product/ProductAccordion';
-import { ProductBrandCard } from '@/components/product/ProductBrandCard';
-import { ProductGallery } from '@/components/product/ProductGallery';
+import { openBrandListing, ProductBrandCard } from '@/components/product/ProductBrandCard';
+import { galleryHeight, ProductGallery } from '@/components/product/ProductGallery';
+import { ProductHeaderActions } from '@/components/product/ProductHeaderActions';
+import { ProductPurchaseBar } from '@/components/product/ProductPurchaseBar';
 import { ProductReviewsPanel } from '@/components/product/ProductReviewsPanel';
 import { ProductStarRating } from '@/components/product/ProductStarRating';
 import { ProductTrustBadges } from '@/components/product/ProductTrustBadges';
+import { ProductVariantPicker } from '@/components/product/ProductVariantPicker';
 import { WriteReviewSheet } from '@/components/product/WriteReviewSheet';
 import { AppIcon } from '@/components/ui/AppIcon';
-import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
-import { CatalogStatusPanel } from '@/components/ui/CatalogStatusPanel';
+import { useToast } from '@/components/ui/AppToast';
+import { CatalogSoftErrorBanner } from '@/components/ui/CatalogSoftErrorBanner';
 import { ProductDetailSkeleton } from '@/components/ui/LoadingSkeleton';
+import { Reveal, RollingValue } from '@/components/ui/Motion';
+import { BRAND_NAME } from '@/constants/brand';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii, shadow, space } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalog, useEnsureCatalog } from '@/context/CatalogContext';
 import { useCustomerProfile } from '@/context/CustomerProfileContext';
-import { useMockCart } from '@/context/MockCartContext';
 import { useProductReviews } from '@/context/ProductReviewsContext';
 import { useRecentlyViewed } from '@/context/RecentlyViewedContext';
-import { useWishlist } from '@/context/WishlistContext';
-import { productDetailCopy } from '@/data/productDetails';
-import { isProductInStock } from '@/data/resolveWishlistProducts';
+import { authoredProductDescription } from '@/data/productDetails';
+import { navigateBackOrReplace } from '@/navigation/safeBack';
+import type { DemoProduct } from '@/types/catalog';
 import type { ReviewSortId } from '@/types/productReviews';
-import { useToast } from '@/components/ui/AppToast';
+import { findCatalogueBrand, isValidBrandName, productMatchesBrand } from '@/utils/brandIdentity';
 import { formatRupee } from '@/utils/cartBill';
-import { findCatalogueBrand, isValidBrandName } from '@/utils/brandIdentity';
+import { contentColumnWidth } from '@/utils/contentWidth';
+import { liveShelfIdForCategory, liveShelfIdForSubcategory, titleCaseCategory } from '@/utils/liveCatalogMeta';
+import { CATALOGUE_NETWORK_ERROR_HINT } from '@/utils/networkConnectivity';
+import {
+  findProductVariants,
+  resolveProductPack,
+  resolveProductStock,
+  type ProductStock,
+  type ProductVariant,
+} from '@/utils/productDetailInfo';
+import { isDiscountedProduct } from '@/utils/productFilters';
 import { buildProductShareMessage } from '@/utils/productShareMessage';
-import { computeUnitPrice } from '@/utils/unitPrice';
 
-const PAGE_PAD = 32;
-const CARD_GAP = 8;
+const RELATED_LIMIT = 8;
+const NO_VARIANTS: ProductVariant[] = [];
+const CLEARED_SCOPE = { category: undefined, parent: undefined, sub: undefined, brand: undefined };
 
-type AccordionId = 'key' | 'info' | 'review' | null;
+type AccordionId = 'info' | 'review' | null;
+type Fact = { label: string; value: string; onPress?: () => void };
+
+function openShelf(category?: string | null) {
+  router.push({ pathname: '/shop', params: { ...CLEARED_SCOPE, category: category ?? undefined } });
+}
+
+function shelfLabel(value: string | undefined): string | null {
+  const trimmed = value?.trim().replace(/[,\s]+$/, '');
+  return trimmed ? titleCaseCategory(trimmed) : null;
+}
 
 export default function ProductDetailScreen() {
+  useEnsureCatalog();
   const { id } = useLocalSearchParams<{ id?: string | string[] }>();
   const productId = Array.isArray(id) ? id[0] : id;
-  const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
-  const { showToast } = useToast();
-  const { totalCount, addToCart, startBuyNow } = useMockCart();
-  const { isSaved, toggle } = useWishlist();
-  const { recordView } = useRecentlyViewed();
-  const { profile } = useCustomerProfile();
-  const { session } = useAuthSession();
+  const { width, height } = useWindowDimensions();
+  const contentWidth = contentColumnWidth(width);
+  const compact = contentWidth < 360;
+  const gutter = compact ? 12 : homeLayout.gutter;
+  const frameWidth = Math.round(contentWidth - gutter * 2);
+  const frameHeight = galleryHeight(frameWidth, height);
+
   const {
     findProduct,
-    relatedProducts,
     initialLoading,
+    loadingMore,
     liveEnabled,
     state,
     message,
@@ -63,23 +88,24 @@ export default function ProductDetailScreen() {
     loadProductGalleryImages,
     products: catalogueProducts,
   } = useCatalog();
-  const { summaryFor, sortedReviewsFor, voteFor, setVote, submitReview } = useProductReviews();
   const product = productId ? findProduct(productId) : undefined;
-
-  const [openAccordion, setOpenAccordion] = useState<AccordionId>('review');
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const [sort, setSort] = useState<ReviewSortId>('newest');
-  const [writeOpen, setWriteOpen] = useState(false);
-  const [selectQty, setSelectQty] = useState(1);
+  const resolvedId = product?.id;
   const [retrying, setRetrying] = useState(false);
 
-  // Lazy gallery: Image2–4 from GET productimages (keeps products list fast).
+  // Load once the product exists, and again after a refresh replaces the catalogue rows.
   useEffect(() => {
-    if (!liveEnabled || !productId) {
+    if (!liveEnabled || !resolvedId || loadingMore || refreshing) {
       return;
     }
-    void loadProductGalleryImages(productId);
-  }, [liveEnabled, loadProductGalleryImages, productId]);
+    void loadProductGalleryImages(resolvedId);
+  }, [liveEnabled, loadProductGalleryImages, loadingMore, refreshing, resolvedId]);
+
+  const variants = useMemo(
+    () => (product ? findProductVariants(product, catalogueProducts, liveEnabled) : NO_VARIANTS),
+    [catalogueProducts, liveEnabled, product],
+  );
+  // Switching pack size keeps the page in place; any other product starts fresh.
+  const pageKey = variants[0]?.product.id ?? resolvedId ?? '';
 
   async function handleRetry() {
     if (retrying) {
@@ -93,414 +119,438 @@ export default function ProductDetailScreen() {
     }
   }
 
-  // Reset local PDP UI when Expo Router reuses this screen for another product id.
-  const [uiForProductId, setUiForProductId] = useState(productId);
-  if (productId !== uiForProductId) {
-    setUiForProductId(productId);
-    setSelectQty(1);
-    setOpenAccordion('review');
-    setDetailsOpen(false);
-    setSort('newest');
-    setWriteOpen(false);
-  }
-
-  // Record only after the product is resolved in the catalogue (genuine open).
-  useEffect(() => {
-    if (!product?.id) {
-      return;
-    }
-    recordView(product.id);
-  }, [product?.id, recordView]);
-
-  const related = useMemo(
-    () => (product ? relatedProducts(product.id, 6) : null),
-    [product, relatedProducts],
-  );
-  const columns = productColumns(width, 2, PAGE_PAD, CARD_GAP);
-  const cardWidth = productCardWidth(width, columns, PAGE_PAD, CARD_GAP);
-
-  const summary = product ? summaryFor(product.id) : null;
-  const reviews = product ? sortedReviewsFor(product.id, sort) : [];
-
-  if (liveEnabled && initialLoading) {
+  function shell(body: ReactNode) {
     return (
       <View style={styles.screen}>
-        <AppScreenHeader title="Product Details" />
-        <ProductDetailSkeleton />
+        <View style={[styles.column, { width: contentWidth }]}>
+          <ShopHeader title="Product details" eyebrow={BRAND_NAME} compact={compact} actions={<></>} idPrefix="product" />
+          {body}
+        </View>
       </View>
     );
   }
 
-  if (liveEnabled && state.status === 'error' && !product) {
-    return (
-      <View style={styles.screen}>
-        <AppScreenHeader title="Product Details" />
-        <CatalogStatusPanel
-          kind="error"
-          message={message}
-          onRetry={() => void handleRetry()}
-          retrying={retrying || refreshing}
+  // A deep-linked product may arrive with a later catalogue page.
+  if (liveEnabled && (initialLoading || (!product && loadingMore))) {
+    return shell(<ProductDetailSkeleton gutter={gutter} gallerySize={frameHeight} />);
+  }
+
+  const retryAction: ShopEmptyAction = {
+    label: retrying || refreshing ? 'Retrying…' : 'Retry',
+    accessibilityLabel: 'Retry',
+    onPress: () => void handleRetry(),
+    testID: 'product-retry',
+  };
+
+  if (!product) {
+    const failed = liveEnabled && state.status === 'error';
+    const actions: ShopEmptyAction[] = failed
+      ? [retryAction, { label: 'Go back', onPress: () => navigateBackOrReplace('/home'), testID: 'product-go-back' }]
+      : [{ label: 'Browse products', onPress: () => openShelf(), testID: 'product-browse' }];
+    if (!failed && liveEnabled) {
+      actions.push(retryAction);
+    }
+    return shell(
+      <ScrollView contentContainerStyle={styles.stateWrap}>
+        <ShopEmptyState
+          icon={failed ? 'refresh' : 'box'}
+          title={failed ? "Couldn't load this product" : 'Product unavailable'}
+          body={
+            failed
+              ? message?.trim() || CATALOGUE_NETWORK_ERROR_HINT
+              : 'This item may be sold out or no longer in the catalogue.'
+          }
+          actions={actions}
+          testID={failed ? 'product-error' : 'product-unavailable'}
         />
-      </View>
+      </ScrollView>,
     );
-  }
-
-  if (!product || !summary) {
-    return (
-      <View style={styles.screen}>
-        <AppScreenHeader title="Product Details" />
-        <CatalogStatusPanel
-          kind="empty"
-          title="Product unavailable"
-          message="This item is not in the catalogue."
-          onRetry={liveEnabled ? () => void handleRetry() : undefined}
-          retrying={retrying || refreshing}
-        />
-      </View>
-    );
-  }
-
-  const resolved = product;
-  const activeId = resolved.id;
-  const saved = isSaved(activeId);
-  const inStock = isProductInStock(resolved);
-  const showMrp = resolved.compareAt != null && resolved.compareAt > resolved.price;
-  const unitPriceLabel = computeUnitPrice(resolved.price, resolved.unit)?.label ?? null;
-  const shelfName = related?.shelfName;
-  const copy = productDetailCopy(resolved);
-  /** Catalogue Brand only — never invent a brand for the explore card. */
-  const catalogueBrand = isValidBrandName(resolved.brand)
-    ? findCatalogueBrand(catalogueProducts, resolved.brand) ?? {
-        id: `brand-${resolved.brand!.trim().toLowerCase()}`,
-        name: resolved.brand!.trim(),
-        image: { uri: resolved.brandImageUrl ?? '' },
-      }
-    : null;
-  const brandLabel = catalogueBrand?.name ?? (isValidBrandName(resolved.brand) ? resolved.brand!.trim() : null);
-  const authorName = profile?.name?.trim() || session?.name?.trim() || 'Guest';
-  const lineTotal = resolved.price * selectQty;
-
-  async function shareProduct() {
-    const id = resolved.id.trim();
-    if (!id || !findProduct(id)) {
-      showToast('error', 'This product is unavailable and cannot be shared.');
-      return;
-    }
-    try {
-      await Share.share({
-        message: buildProductShareMessage({ productId: id, productName: resolved.name }),
-      });
-    } catch {
-      showToast('error', 'Could not open the share sheet.');
-    }
-  }
-
-  function toggleAccordion(id: AccordionId) {
-    setOpenAccordion((current) => (current === id ? null : id));
-  }
-
-  function bumpSelectQty(delta: number) {
-    setSelectQty((current) => Math.max(1, Math.min(99, current + delta)));
-  }
-
-  function addSelectedToCart() {
-    if (!inStock) {
-      return;
-    }
-    const qty = Math.max(1, Math.min(99, Math.floor(selectQty)));
-    addToCart(activeId, qty);
-    setSelectQty(1);
-  }
-
-  function buySelectedNow() {
-    if (!inStock) {
-      return;
-    }
-    const qty = Math.max(1, Math.min(99, Math.floor(selectQty)));
-    // Isolated Buy Now session — never merges into / clears the persistent cart.
-    const session = startBuyNow(activeId, qty);
-    if (!session) {
-      return;
-    }
-    router.push({
-      pathname: '/checkout',
-      params: {
-        checkoutMode: 'BUY_NOW_CHECKOUT',
-        productId: session.productId,
-        quantity: String(session.quantity),
-        sessionId: session.sessionId,
-      },
-    });
   }
 
   return (
     <View style={styles.screen}>
-      <AppScreenHeader
-        title="Product Details"
-        right={
-          <View style={styles.headerActions}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Share ${product.name}`}
-              hitSlop={8}
-              onPress={() => void shareProduct()}
-              style={styles.cart}
-              testID="product-share">
-              <AppIcon name="share" color={colors.text} size={20} />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={totalCount > 0 ? `Cart, ${totalCount} items` : 'Cart'}
-              hitSlop={8}
-              onPress={() => router.push('/cart')}
-              style={styles.cart}>
-              <AppIcon name="cart" color={colors.text} size={22} />
-              {totalCount > 0 ? (
-                <View style={styles.badge}>
-                  <Text style={styles.badgeLabel}>{totalCount > 9 ? '9+' : String(totalCount)}</Text>
-                </View>
-              ) : null}
-            </Pressable>
-          </View>
+      <View style={[styles.column, { width: contentWidth }]}>
+        <ProductDetail
+          key={pageKey}
+          product={product}
+          variants={variants}
+          compact={compact}
+          gutter={gutter}
+          frameWidth={frameWidth}
+          frameHeight={frameHeight}
+          retrying={retrying || refreshing}
+          onRetry={() => void handleRetry()}
+        />
+      </View>
+    </View>
+  );
+}
+
+function ProductDetail({
+  product,
+  variants,
+  compact,
+  gutter,
+  frameWidth,
+  frameHeight,
+  retrying,
+  onRetry,
+}: {
+  product: DemoProduct;
+  variants: ProductVariant[];
+  compact: boolean;
+  gutter: number;
+  frameWidth: number;
+  frameHeight: number;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  const { showToast } = useToast();
+  const { recordView } = useRecentlyViewed();
+  const { profile } = useCustomerProfile();
+  const { session } = useAuthSession();
+  const { findProduct, relatedProducts, liveEnabled, state, message, products: catalogueProducts } = useCatalog();
+  const { summaryFor, sortedReviewsFor, voteFor, setVote, submitReview } = useProductReviews();
+
+  const [openAccordion, setOpenAccordion] = useState<AccordionId>('info');
+  const [sort, setSort] = useState<ReviewSortId>('newest');
+  const [writeOpen, setWriteOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+  const scrollRef = useRef<{ scrollTo: (options: { y: number; animated?: boolean }) => void } | null>(null);
+  const reviewsY = useRef(0);
+
+  useEffect(() => {
+    recordView(product.id);
+  }, [product.id, recordView]);
+
+  const pack = useMemo(() => resolveProductPack(product, liveEnabled), [liveEnabled, product]);
+  const stock = resolveProductStock(product);
+  const summary = summaryFor(product.id);
+  const reviews = sortedReviewsFor(product.id, sort);
+
+  /** Catalogue Brand only — never invent a brand for the explore card. */
+  const { brand, brandCount } = useMemo(() => {
+    if (!isValidBrandName(product.brand)) {
+      return { brand: null, brandCount: 0 };
+    }
+    const name = product.brand!.trim();
+    return {
+      brand: findCatalogueBrand(catalogueProducts, name) ?? {
+        id: `brand-${name.toLowerCase()}`,
+        name,
+        image: { uri: product.brandImageUrl ?? '' },
+      },
+      brandCount: catalogueProducts.filter((item) => productMatchesBrand(item, name)).length,
+    };
+  }, [catalogueProducts, product.brand, product.brandImageUrl]);
+
+  const related = useMemo(() => {
+    const siblings = new Set(variants.map((variant) => variant.product.id));
+    const result = relatedProducts(product.id, liveEnabled ? Infinity : RELATED_LIMIT + siblings.size);
+    const candidates = result.products.filter((item) => !siblings.has(item.id));
+    // Items from the same subcategory lead the rail.
+    const near = (item: DemoProduct) => (product.subcategory && item.subcategory === product.subcategory ? 0 : 1);
+    const products = candidates.sort((a, b) => near(a) - near(b)).slice(0, RELATED_LIMIT);
+    // The catalogue falls back to unrelated items when the category has nothing else.
+    const sameShelf =
+      Boolean(result.shelfId) &&
+      (!liveEnabled || (Boolean(product.category) && products.every((item) => item.category === product.category)));
+    return { ...result, products, sameShelf };
+  }, [liveEnabled, product.category, product.id, product.subcategory, relatedProducts, variants]);
+
+  const category = liveEnabled ? shelfLabel(product.category) : related.shelfName;
+  const subcategory = liveEnabled ? shelfLabel(product.subcategory) : null;
+  const categoryId = liveEnabled
+    ? product.category
+      ? liveShelfIdForCategory(product.category)
+      : null
+    : related.shelfId;
+  const subcategoryId =
+    liveEnabled && product.category && product.subcategory
+      ? liveShelfIdForSubcategory(product.category, product.subcategory)
+      : null;
+
+  const description = liveEnabled ? null : authoredProductDescription(product.id);
+  const discounted = isDiscountedProduct(product);
+  const mrp = product.compareAt ?? 0;
+  const savings = discounted ? Math.round(mrp) - Math.round(product.price) : 0;
+  // Skip a unit price that only repeats the pack price.
+  const unitPrice = pack?.unitPrice && !pack.unitPrice.startsWith(`${formatRupee(product.price)} `) ? pack.unitPrice : null;
+  const authorName = profile?.name?.trim() || session?.name?.trim() || 'Guest';
+  const cardPad = compact ? 12 : space.lg;
+
+  const facts: Fact[] = [];
+  if (brand) {
+    facts.push({ label: 'Brand', value: brand.name, onPress: () => openBrandListing(brand.name) });
+  }
+  if (pack) {
+    facts.push({ label: 'Pack size', value: pack.label });
+    if (unitPrice) {
+      facts.push({ label: 'Unit price', value: unitPrice });
+    }
+  }
+  if (category) {
+    facts.push({ label: 'Category', value: category, onPress: categoryId ? () => openShelf(categoryId) : undefined });
+  }
+  if (subcategory) {
+    facts.push({
+      label: 'Subcategory',
+      value: subcategory,
+      onPress: subcategoryId ? () => openShelf(subcategoryId) : undefined,
+    });
+  }
+  if (discounted) {
+    facts.push({ label: 'MRP', value: formatRupee(mrp) });
+  }
+  facts.push({ label: 'Availability', value: stock.inStock ? 'In stock' : 'Out of stock' });
+  if (UI_PREVIEW_MODE) {
+    facts.push({ label: 'Return window', value: '72 hours (store policy)' });
+  }
+  facts.push({ label: 'Support', value: 'Help Center & Chat', onPress: () => router.push('/help') });
+
+  async function shareProduct() {
+    const id = product.id.trim();
+    if (!id || !findProduct(id)) {
+      showToast('error', 'This product is unavailable and cannot be shared.');
+      return;
+    }
+    const text = buildProductShareMessage({ productId: id, productName: product.name });
+    try {
+      await Share.share({ message: text });
+    } catch (error) {
+      if (Platform.OS !== 'web') {
+        showToast('error', 'Could not open the share sheet.');
+        return;
+      }
+      // Closing the browser share sheet is not a failure.
+      if ((error as { name?: string } | null)?.name === 'AbortError') {
+        return;
+      }
+      try {
+        const copied = await Clipboard.setStringAsync(text);
+        if (copied === false) {
+          throw new Error('copy failed');
         }
+        showToast('success', 'Product link copied');
+      } catch {
+        showToast('error', 'Could not open the share sheet.');
+      }
+    }
+  }
+
+  function toggleAccordion(next: AccordionId) {
+    setOpenAccordion((current) => (current === next ? null : next));
+  }
+
+  return (
+    <>
+      <ShopHeader
+        title={scrolled ? product.name : compact ? 'Details' : 'Product details'}
+        eyebrow={BRAND_NAME}
+        compact={compact}
+        idPrefix="product"
+        actions={<ProductHeaderActions productId={product.id} productName={product.name} onShare={() => void shareProduct()} />}
       />
 
       <ScrollView
-        key={product.id}
+        ref={(node) => {
+          scrollRef.current = node;
+        }}
         style={styles.scroll}
-        contentContainerStyle={[styles.content, { paddingBottom: 28 }]}
-        showsVerticalScrollIndicator={false}>
-        <View style={styles.heroCard}>
-          <ProductGallery product={product} />
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={64}
+        onScroll={(event) => {
+          const next = event.nativeEvent.contentOffset.y > frameHeight + 60;
+          if (next !== scrolled) {
+            setScrolled(next);
+          }
+        }}
+        testID="product-scroll">
+        {liveEnabled && state.status === 'error' ? (
+          <CatalogSoftErrorBanner message={message} onRetry={onRetry} retrying={retrying} />
+        ) : null}
 
-          <View style={styles.infoPad}>
-            <Text style={styles.name}>
-              {product.name}
-              {product.unit ? ` – ${product.unit}` : ''}
-            </Text>
+        <View style={[styles.stack, { paddingHorizontal: gutter }]}>
+          <ProductGallery key={product.id} product={product} width={frameWidth} height={frameHeight} dimmed={!stock.inStock} />
 
-            <View style={styles.ratingRow}>
-              <ProductStarRating rating={summary.average || 0} size={15} />
-              <Text style={styles.reviewCount}>
-                ({summary.total} review{summary.total === 1 ? '' : 's'})
+          <Reveal index={1} style={[styles.card, { padding: cardPad }]}>
+            <View style={styles.identity}>
+              <View style={styles.topRow}>
+                {brand ? (
+                  <Pressable
+                    accessibilityRole="link"
+                    accessibilityLabel={`Shop all ${brand.name} products`}
+                    hitSlop={8}
+                    onPress={() => openBrandListing(brand.name)}
+                    style={styles.brandLink}
+                    testID="product-brand">
+                    <Text numberOfLines={1} style={styles.brand}>
+                      {brand.name}
+                    </Text>
+                    <AppIcon name="chevron" color={colors.primaryInk} size={14} strokeWidth={2.4} />
+                  </Pressable>
+                ) : category ? (
+                  <Text numberOfLines={1} style={[styles.brand, styles.shrink]}>
+                    {category}
+                  </Text>
+                ) : (
+                  <View />
+                )}
+                <StockPill stock={stock} />
+              </View>
+
+              <Text accessibilityRole="header" style={[styles.name, compact && styles.nameCompact]} testID="product-name">
+                {product.name}
               </Text>
-              <View style={styles.spacer} />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={saved ? `Remove ${product.name} from wishlist` : `Save ${product.name} to wishlist`}
-                accessibilityState={{ selected: saved }}
-                hitSlop={8}
-                onPress={() => toggle(product.id)}
-                style={styles.roundAction}>
-                <AppIcon name={saved ? 'heartFill' : 'heart'} color={saved ? colors.danger : colors.text} size={18} />
-              </Pressable>
-            </View>
 
-            <View style={styles.brandRow}>
-              {brandLabel ? <Text style={styles.brand}>{brandLabel}</Text> : null}
-              {shelfName ? <Text style={styles.shelf}>{shelfName}</Text> : null}
-            </View>
-
-            <Text style={styles.blurb} numberOfLines={detailsOpen ? undefined : 2}>
-              {copy.about}
-            </Text>
-
-            <View style={styles.priceRow}>
-              <Text style={styles.price}>{formatRupee(product.price)}</Text>
-              {showMrp ? <Text style={styles.mrp}>{formatRupee(product.compareAt ?? 0)}</Text> : null}
-              {showMrp && product.discountLabel ? (
-                <View style={styles.dealChip}>
-                  <Text style={styles.dealChipLabel}>{product.discountLabel}</Text>
+              {pack || summary.total > 0 ? (
+                <View style={styles.metaRow}>
+                  {pack ? (
+                    <View style={styles.packChip}>
+                      <AppIcon name="box" color={colors.textSecondary} size={13} />
+                      <Text style={styles.packLabel} testID="product-pack">
+                        {pack.label}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {summary.total > 0 ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Rated ${summary.average.toFixed(1)} from ${summary.total} ${summary.total === 1 ? 'review' : 'reviews'}`}
+                      hitSlop={8}
+                      onPress={() => {
+                        setOpenAccordion('review');
+                        requestAnimationFrame(() => scrollRef.current?.scrollTo({ y: reviewsY.current, animated: true }));
+                      }}
+                      style={styles.rating}>
+                      <ProductStarRating rating={summary.average} size={13} showValue />
+                      <Text style={styles.reviewCount}>({summary.total})</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               ) : null}
             </View>
-            {unitPriceLabel ? <Text style={styles.unitPrice}>{unitPriceLabel}</Text> : null}
 
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ expanded: detailsOpen }}
-              onPress={() => setDetailsOpen((value) => !value)}
-              style={styles.detailsToggle}>
-              <Text style={styles.detailsToggleLabel}>View product details</Text>
-              <AppIcon name={detailsOpen ? 'chevronDown' : 'chevron'} color={colors.primaryInk} size={16} />
-            </Pressable>
+            <View style={styles.divider} />
 
-            {detailsOpen ? (
-              <View style={styles.facts}>
-                <Fact label="Pack size" value={product.unit} first />
-                {shelfName ? <Fact label="Category" value={shelfName} /> : null}
-                {brandLabel ? <Fact label="Brand" value={brandLabel} /> : null}
-                {showMrp ? <Fact label="MRP" value={formatRupee(product.compareAt ?? 0)} /> : null}
-                <Fact label="Availability" value={inStock ? 'In stock' : 'Out of stock'} />
+            <View style={styles.priceBlock}>
+              <View style={styles.priceRow}>
+                <View testID="product-price" accessible accessibilityLabel={`Price ${formatRupee(product.price)}`}>
+                  <RollingValue value={product.price} label={formatRupee(product.price)} lineHeight={34} style={styles.price} />
+                </View>
+                {discounted ? (
+                  <Text style={styles.mrpLabel} accessibilityLabel={`MRP ${formatRupee(mrp)}`} testID="product-mrp">
+                    MRP <Text style={styles.mrp}>{formatRupee(mrp)}</Text>
+                  </Text>
+                ) : null}
+                {discounted && product.discountLabel ? (
+                  <View style={styles.deal}>
+                    <Text style={styles.dealLabel} testID="product-discount">
+                      {product.discountLabel}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
+              {savings > 0 || unitPrice ? (
+                <View style={styles.metaRow}>
+                  {savings > 0 ? (
+                    <View style={styles.saveRow}>
+                      <AppIcon name="tag" color={colors.success} size={13} strokeWidth={2.2} />
+                      <Text style={styles.save}>You save {formatRupee(savings)}</Text>
+                    </View>
+                  ) : null}
+                  {unitPrice ? <Text style={styles.unitPrice}>{unitPrice}</Text> : null}
+                </View>
+              ) : null}
+            </View>
+
+            {variants.length > 1 ? (
+              <ProductVariantPicker
+                variants={variants}
+                selectedId={product.id}
+                width={frameWidth - cardPad * 2 - 2}
+                onSelect={(next) => router.setParams({ id: next })}
+              />
             ) : null}
 
             <ProductTrustBadges />
+          </Reveal>
+
+          <Reveal index={2}>
+            <ProductAccordion
+              title="Product details"
+              icon="info"
+              open={openAccordion === 'info'}
+              onToggle={() => toggleAccordion('info')}
+              testID="product-info-toggle">
+              {description ? <Text style={styles.body}>{description}</Text> : null}
+              <View style={styles.facts} testID="product-facts">
+                {facts.map((fact, index) => (
+                  <FactRow key={fact.label} fact={fact} first={index === 0} />
+                ))}
+              </View>
+              <Text style={styles.note}>
+                {liveEnabled
+                  ? 'Check the pack for storage advice. Prices may change when stock updates.'
+                  : 'Prices shown are for this preview catalogue and may differ from a live store quote.'}
+              </Text>
+            </ProductAccordion>
+          </Reveal>
+
+          {brand ? (
+            <Reveal index={3}>
+              <ProductBrandCard brand={brand} count={brandCount} />
+            </Reveal>
+          ) : null}
+
+          <View
+            onLayout={(event) => {
+              reviewsY.current = event.nativeEvent.layout.y;
+            }}>
+            <ProductAccordion
+              title="Reviews"
+              subtitle={
+                summary.total > 0
+                  ? `${summary.average.toFixed(1)} average rating`
+                  : openAccordion === 'review'
+                    ? undefined
+                    : 'No reviews yet'
+              }
+              icon="star"
+              badge={summary.total > 0 ? String(summary.total) : undefined}
+              open={openAccordion === 'review'}
+              onToggle={() => toggleAccordion('review')}
+              testID="product-reviews-toggle">
+              <ProductReviewsPanel
+                summary={summary}
+                reviews={reviews}
+                sort={sort}
+                onSortChange={setSort}
+                voteFor={voteFor}
+                onVote={setVote}
+                onWriteReview={() => setWriteOpen(true)}
+                compact
+              />
+            </ProductAccordion>
           </View>
         </View>
 
-        <View style={styles.accordionStack}>
-          <ProductAccordion
-            title="Key Information"
-            open={openAccordion === 'key'}
-            onToggle={() => toggleAccordion('key')}>
-            <Text style={styles.accordionBody}>{copy.about}</Text>
-            <Fact label="Pack size" value={product.unit} first />
-            {shelfName ? <Fact label="Category" value={shelfName} /> : null}
-            {brandLabel ? <Fact label="Brand" value={brandLabel} /> : null}
-          </ProductAccordion>
-
-          <ProductAccordion title="Info" open={openAccordion === 'info'} onToggle={() => toggleAccordion('info')}>
-            <Text style={styles.accordionBody}>
-              Store as directed on the pack.
-              {liveEnabled
-                ? ' Prices come from the live catalogue and may change when stock updates.'
-                : ' Prices shown are for this preview catalogue and may differ from a live store quote.'}
-            </Text>
-            {UI_PREVIEW_MODE ? (
-              <Fact label="Return window" value="72 hours (store policy)" first />
-            ) : (
-              <Fact
-                label="Catalogue source"
-                value={liveEnabled ? 'Store API (live prices)' : 'On-device catalogue'}
-                first
-              />
-            )}
-            <Fact label="Support" value="In-app Help Center & Chat" />
-          </ProductAccordion>
-
-          <ProductAccordion
-            title="Review"
-            open={openAccordion === 'review'}
-            onToggle={() => toggleAccordion('review')}
-            badge={`${summary.total}`}>
-            <ProductReviewsPanel
-              summary={summary}
-              reviews={reviews}
-              sort={sort}
-              onSortChange={setSort}
-              voteFor={voteFor}
-              onVote={setVote}
-              onWriteReview={() => setWriteOpen(true)}
-              compact
+        {related.products.length > 0 ? (
+          <View testID="product-related">
+            <ProductSection
+              title={related.sameShelf ? 'Similar products' : 'You may also like'}
+              subtitle={related.sameShelf && category ? `More from ${category}` : undefined}
+              icon="basket"
+              products={related.products}
+              columns={4}
+              onViewAll={() => openShelf(related.sameShelf ? related.shelfId : null)}
             />
-          </ProductAccordion>
-        </View>
-
-        {catalogueBrand ? <ProductBrandCard brand={catalogueBrand} /> : null}
-
-        {related && related.products.length > 0 ? (
-          <View style={styles.related}>
-            <View style={styles.relatedHead}>
-              <Text accessibilityRole="header" style={styles.relatedTitle}>
-                You May Also Like
-              </Text>
-              {related.shelfId ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`See all ${shelfName ?? 'related'} products`}
-                  hitSlop={8}
-                  onPress={() => router.push({ pathname: '/shop', params: { category: related.shelfId ?? '' } })}>
-                  <Text style={styles.seeAll}>See All</Text>
-                </Pressable>
-              ) : null}
-            </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.relatedRail}>
-              {related.products.map((item) => (
-                <View key={item.id} style={{ width: Math.min(148, cardWidth + 8) }}>
-                  <ProductCard product={item} compact />
-                </View>
-              ))}
-            </ScrollView>
           </View>
         ) : null}
       </ScrollView>
 
-      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) }]} testID="product-detail-footer">
-        {!inStock ? (
-          <View style={styles.oos}>
-            <Text style={styles.oosLabel}>Out of stock</Text>
-          </View>
-        ) : (
-          <>
-            <View style={styles.footerMeta}>
-              <View style={styles.qtyBlock}>
-                <Text style={styles.metaLabel}>Select quantity</Text>
-                <View style={styles.qtyStepper}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Decrease quantity`}
-                    accessibilityState={{ disabled: selectQty <= 1 }}
-                    disabled={selectQty <= 1}
-                    hitSlop={6}
-                    onPress={() => bumpSelectQty(-1)}
-                    style={({ pressed }) => [
-                      styles.qtyBtn,
-                      selectQty <= 1 && styles.qtyBtnDisabled,
-                      pressed && selectQty > 1 && styles.pressed,
-                    ]}
-                    testID="product-qty-minus">
-                    <AppIcon name="minus" color={colors.text} size={16} />
-                  </Pressable>
-                  <Text style={styles.qtyValue} testID="product-qty-value">
-                    {selectQty}
-                  </Text>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Increase quantity`}
-                    hitSlop={6}
-                    onPress={() => bumpSelectQty(1)}
-                    style={({ pressed }) => [styles.qtyBtn, pressed && styles.pressed]}
-                    testID="product-qty-plus">
-                    <AppIcon name="plus" color={colors.text} size={16} />
-                  </Pressable>
-                </View>
-              </View>
-
-              <View style={styles.totalBlock}>
-                <Text style={styles.metaLabel}>Total</Text>
-                <Text style={styles.totalValue} testID="product-line-total">
-                  {formatRupee(lineTotal)}
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.footerActions}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={
-                  saved ? `Remove ${product.name} from wishlist` : `Save ${product.name} to wishlist`
-                }
-                accessibilityState={{ selected: saved }}
-                onPress={() => toggle(product.id)}
-                style={({ pressed }) => [styles.wishBtn, pressed && styles.pressed]}
-                testID="product-footer-wishlist">
-                <AppIcon
-                  name={saved ? 'heartFill' : 'heart'}
-                  color={saved ? colors.danger : colors.text}
-                  size={22}
-                />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Add ${selectQty} ${product.name} to the cart`}
-                onPress={addSelectedToCart}
-                style={({ pressed }) => [styles.add, pressed && styles.pressed]}
-                testID="product-add-to-cart">
-                <Text style={styles.addLabel}>Add To Cart</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Buy ${selectQty} ${product.name} now`}
-                onPress={buySelectedNow}
-                style={({ pressed }) => [styles.buy, pressed && styles.pressed]}
-                testID="product-buy-now">
-                <Text style={styles.buyLabel}>Buy Now</Text>
-              </Pressable>
-            </View>
-          </>
-        )}
-      </View>
+      <ProductPurchaseBar product={product} stock={stock} packLabel={pack?.label ?? null} gutter={gutter} />
 
       <WriteReviewSheet
         visible={writeOpen}
@@ -524,384 +574,297 @@ export default function ProductDetailScreen() {
           return { ok: true };
         }}
       />
+    </>
+  );
+}
+
+function StockPill({ stock }: { stock: ProductStock }) {
+  const tone = stock.tone === 'ok' ? colors.success : stock.tone === 'low' ? colors.warning : colors.danger;
+  return (
+    <View
+      style={[styles.stock, stock.tone === 'ok' ? styles.stockOk : stock.tone === 'low' ? styles.stockLow : styles.stockOut]}
+      testID="product-stock">
+      <View style={[styles.stockDot, { backgroundColor: tone }]} />
+      <Text maxFontSizeMultiplier={1.2} style={styles.stockLabel}>
+        {stock.label}
+      </Text>
     </View>
   );
 }
 
-function Fact({ label, value, first = false }: { label: string; value: string; first?: boolean }) {
-  return (
-    <View style={[styles.fact, first && styles.factFirst]}>
-      <Text style={styles.factLabel}>{label}</Text>
-      <Text style={styles.factValue}>{value}</Text>
-    </View>
+function FactRow({ fact, first }: { fact: Fact; first: boolean }) {
+  const content = (
+    <>
+      <Text style={styles.factLabel}>{fact.label}</Text>
+      <View style={styles.factValueRow}>
+        <Text style={[styles.factValue, fact.onPress && styles.factLink]}>{fact.value}</Text>
+        {fact.onPress ? <AppIcon name="chevron" color={colors.primaryInk} size={14} /> : null}
+      </View>
+    </>
   );
+  if (fact.onPress) {
+    return (
+      <Pressable
+        accessibilityRole="link"
+        accessibilityLabel={`${fact.label}: ${fact.value}`}
+        onPress={fact.onPress}
+        style={({ pressed }) => [styles.fact, !first && styles.factDivided, pressed && styles.pressed]}>
+        {content}
+      </Pressable>
+    );
+  }
+  return <View style={[styles.fact, !first && styles.factDivided]}>{content}</View>;
 }
 
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
+    alignItems: 'center',
     backgroundColor: colors.warmBackground,
   },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
+  column: {
+    flex: 1,
+    backgroundColor: colors.warmBackground,
   },
-  cart: {
-    width: 40,
-    height: 40,
-    alignItems: 'center',
+  stateWrap: {
+    flexGrow: 1,
     justifyContent: 'center',
-    overflow: 'visible',
-  },
-  badge: {
-    position: 'absolute',
-    top: 0,
-    right: -2,
-    minWidth: 16,
-    height: 16,
-    borderRadius: 8,
-    paddingHorizontal: 3,
-    backgroundColor: colors.danger,
-    borderWidth: 1,
-    borderColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  badgeLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 10,
-    lineHeight: 12,
-    color: colors.white,
-    includeFontPadding: false,
   },
   scroll: {
     flex: 1,
   },
   content: {
-    width: '100%',
-    maxWidth: homeLayout.maxWidth,
-    alignSelf: 'center',
-    paddingBottom: 20,
-    gap: 12,
+    paddingBottom: space.xl,
   },
-  heroCard: {
+  stack: {
+    paddingTop: space.lg,
+    gap: 14,
+  },
+  card: {
+    gap: 14,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
     backgroundColor: colors.white,
-    borderBottomLeftRadius: radii.lg,
-    borderBottomRightRadius: radii.lg,
-    overflow: 'hidden',
     ...shadow.soft,
   },
-  infoPad: {
-    paddingHorizontal: homeLayout.gutter,
-    paddingBottom: space.lg,
-    gap: 10,
-  },
-  name: {
-    fontFamily: fonts.bold,
-    fontSize: 20,
-    lineHeight: 26,
-    color: colors.text,
-  },
-  ratingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  identity: {
     gap: 8,
   },
-  reviewCount: {
-    fontFamily: fonts.regular,
-    fontSize: 13,
-    color: colors.textSecondary,
-  },
-  spacer: {
-    flex: 1,
-  },
-  roundAction: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.softBackground,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  brandRow: {
+  topRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 10,
+  },
+  brandLink: {
+    flexShrink: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  shrink: {
+    flexShrink: 1,
   },
   brand: {
-    fontFamily: fonts.semibold,
-    fontSize: 14,
+    flexShrink: 1,
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    lineHeight: 18,
     color: colors.primaryInk,
   },
-  shelf: {
+  stock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: radii.pill,
+  },
+  stockOk: {
+    backgroundColor: colors.successSoft,
+  },
+  stockLow: {
+    backgroundColor: colors.softYellow,
+  },
+  stockOut: {
+    backgroundColor: colors.dangerSoft,
+  },
+  stockDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+  stockLabel: {
+    fontFamily: fonts.semibold,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.text,
+  },
+  name: {
+    fontFamily: fonts.extrabold,
+    fontSize: 21,
+    lineHeight: 27,
+    letterSpacing: -0.4,
+    color: colors.text,
+  },
+  nameCompact: {
+    fontSize: 19,
+    lineHeight: 25,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: 12,
+    rowGap: 6,
+  },
+  packChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.xs,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
+  packLabel: {
+    fontFamily: fonts.semibold,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.text,
+  },
+  rating: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  reviewCount: {
     fontFamily: fonts.regular,
     fontSize: 12,
+    lineHeight: 16,
     color: colors.textSecondary,
   },
-  blurb: {
-    fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 19,
-    color: colors.textSecondary,
+  divider: {
+    height: 1,
+    backgroundColor: colors.borderSubtle,
+  },
+  priceBlock: {
+    gap: 6,
   },
   priceRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 10,
+    columnGap: 10,
+    rowGap: 4,
+  },
+  price: {
+    fontFamily: fonts.extrabold,
+    fontSize: 28,
+    lineHeight: 34,
+    letterSpacing: -0.6,
+    color: colors.text,
+  },
+  mrpLabel: {
+    fontFamily: fonts.regular,
+    fontSize: 14,
+    lineHeight: 20,
+    color: colors.textSecondary,
+  },
+  mrp: {
+    textDecorationLine: 'line-through',
+  },
+  deal: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.xs,
+    backgroundColor: colors.softYellow,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
+  },
+  dealLabel: {
+    fontFamily: fonts.extrabold,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.primaryInk,
+  },
+  saveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  save: {
+    fontFamily: fonts.semibold,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.success,
   },
   unitPrice: {
-    marginTop: 4,
     fontFamily: fonts.regular,
     fontSize: 13,
     lineHeight: 18,
     color: colors.textSecondary,
   },
-  price: {
-    fontFamily: fonts.bold,
-    fontSize: 22,
-    lineHeight: 28,
-    color: colors.text,
-  },
-  mrp: {
+  body: {
     fontFamily: fonts.regular,
     fontSize: 14,
-    color: colors.textSecondary,
-    textDecorationLine: 'line-through',
-  },
-  dealChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: radii.pill,
-    backgroundColor: colors.softYellow,
-  },
-  dealChipLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 11,
-    color: colors.primaryInk,
-  },
-  detailsToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    minHeight: 40,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    paddingTop: 8,
-  },
-  detailsToggleLabel: {
-    fontFamily: fonts.semibold,
-    fontSize: 14,
-    color: colors.primaryInk,
+    lineHeight: 21,
+    color: colors.text,
   },
   facts: {
     borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    backgroundColor: colors.surfaceMuted,
     overflow: 'hidden',
   },
-  factFirst: {
-    borderTopWidth: 0,
-  },
   fact: {
+    minHeight: 40,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
     paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    backgroundColor: colors.white,
+    paddingVertical: 9,
+  },
+  factDivided: {
+    borderTopWidth: 1,
+    borderTopColor: colors.borderSubtle,
   },
   factLabel: {
+    width: 92,
     fontFamily: fonts.regular,
     fontSize: 13,
+    lineHeight: 18,
     color: colors.textSecondary,
+  },
+  factValueRow: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 2,
   },
   factValue: {
     flexShrink: 1,
     textAlign: 'right',
     fontFamily: fonts.semibold,
-    fontSize: 14,
+    fontSize: 13,
+    lineHeight: 18,
     color: colors.text,
   },
-  accordionStack: {
-    paddingHorizontal: homeLayout.gutter,
-    gap: 10,
-  },
-  accordionBody: {
-    fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 19,
-    color: colors.textSecondary,
-  },
-  related: {
-    paddingTop: 4,
-    gap: 10,
-  },
-  relatedHead: {
-    paddingHorizontal: homeLayout.gutter,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  relatedTitle: {
-    fontFamily: fonts.bold,
-    fontSize: 18,
-    lineHeight: 22,
-    color: colors.text,
-  },
-  seeAll: {
-    fontFamily: fonts.semibold,
-    fontSize: 13,
+  factLink: {
     color: colors.primaryInk,
   },
-  relatedRail: {
-    paddingHorizontal: homeLayout.gutter,
-    gap: 10,
-  },
-  footer: {
-    backgroundColor: colors.white,
-    borderTopLeftRadius: radii.lg,
-    borderTopRightRadius: radii.lg,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    paddingHorizontal: homeLayout.gutter,
-    paddingTop: 14,
-    gap: 14,
-    ...shadow.card,
-  },
-  footerMeta: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    gap: 16,
-  },
-  qtyBlock: {
-    gap: 8,
-  },
-  totalBlock: {
-    alignItems: 'flex-end',
-    gap: 8,
-  },
-  metaLabel: {
-    fontFamily: fonts.medium,
-    fontSize: 13,
-    lineHeight: 16,
-    color: colors.textSecondary,
-  },
-  qtyStepper: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  qtyBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    backgroundColor: '#F1F5F9',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  qtyBtnDisabled: {
-    opacity: 0.4,
-  },
-  qtyValue: {
-    minWidth: 28,
-    textAlign: 'center',
-    fontFamily: fonts.bold,
-    fontSize: 18,
-    color: colors.text,
-  },
-  totalValue: {
-    fontFamily: fonts.bold,
-    fontSize: 22,
-    lineHeight: 28,
-    color: colors.text,
-    letterSpacing: -0.3,
-  },
-  footerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  wishBtn: {
-    width: 52,
-    height: 52,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  add: {
-    flex: 1,
-    minHeight: 52,
-    borderRadius: 14,
-    borderWidth: 1.5,
-    borderColor: colors.primaryDark,
-    backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 10,
-  },
-  addLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 14,
-    color: colors.text,
-  },
-  buy: {
-    flex: 1,
-    minHeight: 52,
-    borderRadius: 14,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 10,
-  },
-  buyLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 14,
-    color: colors.text,
-  },
-  oos: {
-    minHeight: 52,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.softBackground,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  oosLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 14,
+  note: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 17,
     color: colors.textSecondary,
   },
   pressed: {
-    opacity: 0.78,
-  },
-  missing: {
-    margin: 16,
-    fontFamily: fonts.medium,
-    fontSize: 15,
-    color: colors.text,
-  },
-  retry: {
-    alignSelf: 'flex-start',
-    marginHorizontal: 16,
-    marginTop: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: radii.md,
-    backgroundColor: colors.softYellow,
-  },
-  retryLabel: {
-    fontFamily: fonts.semibold,
-    fontSize: 14,
-    color: colors.primaryInk,
+    opacity: 0.7,
   },
 });

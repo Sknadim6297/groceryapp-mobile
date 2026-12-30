@@ -1,12 +1,5 @@
-import { useEffect } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, {
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-} from 'react-native-reanimated';
+import { useReducedMotion } from 'react-native-reanimated';
 
 import { colors, homeLayout, radii, space } from '@/constants/theme';
 
@@ -25,23 +18,16 @@ export function LoadingSkeleton({
   style,
 }: LoadingSkeletonProps) {
   const reduced = useReducedMotion();
-  const opacity = useSharedValue(0.45);
-  const animated = useAnimatedStyle(() => ({ opacity: opacity.value }));
-
-  useEffect(() => {
-    if (reduced) {
-      // eslint-disable-next-line react-hooks/immutability -- shared value write
-      opacity.value = 0.35;
-      return;
-    }
-    opacity.value = withRepeat(withTiming(0.9, { duration: 700 }), -1, true);
-  }, [opacity, reduced]);
 
   return (
-    <Animated.View
+    <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      style={[styles.base, { width, height, borderRadius }, animated, style]}
+      style={[
+        styles.base,
+        { width, height, borderRadius, opacity: reduced ? 0.35 : 0.55 },
+        style,
+      ]}
     />
   );
 }
@@ -105,19 +91,37 @@ export function BannerSkeleton() {
   );
 }
 
-export function ProductDetailSkeleton() {
+/** Product page skeleton: gallery, summary card and docked purchase bar. */
+export function ProductDetailSkeleton({ gutter = homeLayout.gutter, gallerySize = 280 }: { gutter?: number; gallerySize?: number } = {}) {
   return (
-    <View style={styles.detail} accessibilityLabel="Loading product details">
-      <LoadingSkeleton height={280} borderRadius={radii.md} />
-      <View style={styles.thumbRow}>
-        {[0, 1, 2, 3].map((index) => (
-          <LoadingSkeleton key={index} width={56} height={56} borderRadius={radii.sm} />
-        ))}
+    <View
+      style={styles.detail}
+      accessible
+      accessibilityLabel="Loading product details"
+      accessibilityState={{ busy: true }}
+      testID="product-skeleton">
+      <View style={[styles.detailBody, { paddingHorizontal: gutter }]}>
+        <LoadingSkeleton height={gallerySize} borderRadius={radii.sheet} />
+        <View style={styles.detailCard}>
+          <LoadingSkeleton height={12} width="30%" borderRadius={6} />
+          <LoadingSkeleton height={22} width="85%" borderRadius={6} />
+          <LoadingSkeleton height={14} width="45%" borderRadius={6} />
+          <LoadingSkeleton height={30} width="55%" borderRadius={8} style={styles.gap} />
+          <LoadingSkeleton height={64} borderRadius={radii.md} style={styles.gap} />
+        </View>
+        <LoadingSkeleton height={56} borderRadius={radii.lg} />
       </View>
-      <LoadingSkeleton height={22} width="70%" style={styles.gap} />
-      <LoadingSkeleton height={14} width="40%" style={styles.gap} />
-      <LoadingSkeleton height={28} width="30%" style={styles.gap} />
-      <LoadingSkeleton height={48} style={styles.gap} borderRadius={radii.md} />
+      <View style={[styles.detailFooter, { paddingHorizontal: gutter }]}>
+        <LoadingSkeleton height={20} width="35%" borderRadius={6} />
+        <View style={styles.thumbRow}>
+          <View style={styles.detailAction}>
+            <LoadingSkeleton height={50} borderRadius={radii.md} />
+          </View>
+          <View style={styles.detailActionWide}>
+            <LoadingSkeleton height={50} borderRadius={radii.md} />
+          </View>
+        </View>
+      </View>
     </View>
   );
 }
@@ -136,18 +140,56 @@ export function HomeCatalogSkeleton() {
   );
 }
 
-/** Shop listing skeleton with sidebar chips + product grid. */
-export function ShopCatalogSkeleton({ cardWidth }: { cardWidth?: number }) {
+/** Product grid placeholder shaped like the stacked Shop cards. */
+export function ShopGridSkeleton({
+  cardWidth,
+  gap,
+  gutter,
+  count = 6,
+}: {
+  cardWidth: number;
+  gap: number;
+  gutter: number;
+  count?: number;
+}) {
+  return (
+    <View
+      accessible
+      accessibilityLabel="Loading products"
+      accessibilityState={{ busy: true }}
+      style={[styles.shopGrid, { gap, paddingHorizontal: gutter }]}
+      testID="shop-grid-skeleton">
+      {Array.from({ length: count }, (_, index) => (
+        <View key={index} style={[styles.shopCard, { width: cardWidth }]}>
+          <LoadingSkeleton height={cardWidth - 16} borderRadius={radii.sm} />
+          <LoadingSkeleton height={13} width="90%" borderRadius={6} />
+          <LoadingSkeleton height={11} width="55%" borderRadius={6} />
+          <LoadingSkeleton height={14} width="40%" borderRadius={6} />
+          <LoadingSkeleton height={34} borderRadius={radii.sm} />
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/** Shop listing skeleton: category circles, toolbar and product grid. */
+export function ShopCatalogSkeleton({ cardWidth, gap, gutter }: { cardWidth: number; gap: number; gutter: number }) {
   return (
     <View style={styles.shop} accessibilityLabel="Loading shop catalogue">
-      <View style={styles.shopSidebar}>
-        {Array.from({ length: 8 }, (_, index) => (
-          <LoadingSkeleton key={index} height={64} borderRadius={radii.sm} style={styles.shopChip} />
+      <View style={styles.shopRow}>
+        {Array.from({ length: 6 }, (_, index) => (
+          <View key={index} style={styles.chip}>
+            <LoadingSkeleton width={56} height={56} borderRadius={28} />
+            <LoadingSkeleton width={48} height={10} borderRadius={5} />
+          </View>
         ))}
       </View>
-      <View style={styles.shopMain}>
-        <ProductGridSkeleton columns={2} count={6} cardWidth={cardWidth} />
+      <View style={styles.shopRow}>
+        {[92, 78, 96, 90].map((width, index) => (
+          <LoadingSkeleton key={index} width={width} height={36} borderRadius={radii.sm} />
+        ))}
       </View>
+      <ShopGridSkeleton cardWidth={cardWidth} gap={gap} gutter={gutter} />
     </View>
   );
 }
@@ -195,9 +237,35 @@ const styles = StyleSheet.create({
     marginTop: space.sm,
   },
   detail: {
-    paddingHorizontal: homeLayout.gutter,
-    paddingTop: space.md,
+    flex: 1,
+  },
+  detailBody: {
+    flex: 1,
+    paddingTop: space.lg,
+    gap: space.lg,
+    overflow: 'hidden',
+  },
+  detailCard: {
+    padding: space.lg,
     gap: 10,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.white,
+  },
+  detailFooter: {
+    gap: 10,
+    paddingTop: space.md,
+    paddingBottom: space.md,
+    borderTopLeftRadius: radii.sheet,
+    borderTopRightRadius: radii.sheet,
+    backgroundColor: colors.white,
+  },
+  detailAction: {
+    flex: 1,
+  },
+  detailActionWide: {
+    flex: 1.4,
   },
   thumbRow: {
     flexDirection: 'row',
@@ -213,20 +281,26 @@ const styles = StyleSheet.create({
   },
   shop: {
     flex: 1,
+    paddingTop: space.lg,
+    gap: space.lg,
+    overflow: 'hidden',
+  },
+  shopRow: {
     flexDirection: 'row',
-    minHeight: 420,
+    gap: 10,
+    paddingHorizontal: homeLayout.gutter,
+    overflow: 'hidden',
   },
-  shopSidebar: {
-    width: 76,
-    paddingTop: 8,
-    paddingHorizontal: 6,
+  shopGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  shopCard: {
+    padding: 7,
     gap: 8,
-  },
-  shopChip: {
-    width: '100%',
-  },
-  shopMain: {
-    flex: 1,
-    paddingTop: 8,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    backgroundColor: colors.white,
   },
 });

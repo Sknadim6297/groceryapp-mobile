@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -17,7 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { colors, fonts } from '@/constants/theme';
 import { useSavedAddresses } from '@/context/SavedAddressesContext';
-import { useKeyboardOverlap } from '@/hooks/useKeyboardOverlap';
+import { KeyboardFormAvoidingView } from '@/components/ui/KeyboardFormAvoidingView';
 import { readCurrentLocation, searchDeliveryLocations } from '@/services/location/locationService';
 import type { DeliveryLocation, LocationSearchResult } from '@/types/location';
 import { formatSavedAddressLines, savedAddressToDeliveryLocation } from '@/utils/savedAddressMapping';
@@ -57,8 +56,6 @@ export function ChoosePlaceSheet({
 }: ChoosePlaceSheetProps) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
-  const keyboardCover = useKeyboardOverlap();
-  const keyboardOverlap = Platform.OS === 'android' ? keyboardCover : 0;
   const sheetHeight = Math.min(Math.round(windowHeight * 0.78), 680);
   const { addresses } = useSavedAddresses();
   const [detecting, setDetecting] = useState(false);
@@ -127,15 +124,13 @@ export function ChoosePlaceSheet({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={handleClose}>
       <Pressable style={styles.sheetBackdrop} onPress={handleClose}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.sheetKeyboard}>
+        <KeyboardFormAvoidingView style={styles.sheetKeyboard}>
           <Pressable
             style={[
               styles.sheet,
               {
                 height: sheetHeight,
-                paddingBottom: Math.max(insets.bottom, 16) + keyboardOverlap,
+                paddingBottom: Math.max(insets.bottom, 16),
               },
             ]}
             onPress={(event) => event.stopPropagation()}>
@@ -243,7 +238,7 @@ export function ChoosePlaceSheet({
               ))}
             </ScrollView>
           </Pressable>
-        </KeyboardAvoidingView>
+        </KeyboardFormAvoidingView>
       </Pressable>
     </Modal>
   );

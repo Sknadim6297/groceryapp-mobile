@@ -8,11 +8,12 @@ import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { CatalogStatusPanel } from '@/components/ui/CatalogStatusPanel';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalog, useEnsureCatalog } from '@/context/CatalogContext';
 import { topSelling } from '@/data/homeFeed';
 import { buildHomeCatalogueSections } from '@/utils/homeCatalogueSections';
 
 export default function TopPicksScreen() {
+  useEnsureCatalog();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { liveEnabled, products, initialLoading, state, message, refresh, refreshing } = useCatalog();

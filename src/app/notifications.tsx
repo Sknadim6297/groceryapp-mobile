@@ -18,7 +18,6 @@ import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { useToast } from '@/components/ui/AppToast';
-import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
 import { colors, fonts, homeLayout, radii } from '@/constants/theme';
 import {
@@ -26,6 +25,7 @@ import {
   countUnread,
   DEMO_NOTIFICATIONS,
 } from '@/data/demoNotifications';
+import { useNotificationInbox } from '@/context/NotificationInboxContext';
 import { accountRoutes } from '@/navigation/accountRoutes';
 import {
   activateDeviceNotificationInboxStore,
@@ -35,21 +35,49 @@ import {
   markNotificationRead,
   resetNotificationInboxDemo,
 } from '@/services/notificationInboxStore';
+import {
+  clearCustomerNotifications,
+  fetchCustomerNotifications,
+  markAllCustomerNotificationsRead,
+  markCustomerNotificationRead,
+} from '@/services/notificationsApi';
 import type { NotificationInboxState, NotificationListItem } from '@/types/notifications';
 import { resolveNotificationRoute } from '@/utils/notificationNavigation';
 
 export default function NotificationsScreen() {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
+  const { refreshUnread, markInboxSeenLocally } = useNotificationInbox();
   const [ready, setReady] = useState(false);
   const [inbox, setInbox] = useState<NotificationInboxState>({ cleared: false, readIds: [] });
+  const [liveItems, setLiveItems] = useState<NotificationListItem[]>([]);
+  const [liveError, setLiveError] = useState<string | null>(null);
   const [clearOpen, setClearOpen] = useState(false);
   const [details, setDetails] = useState<NotificationListItem | null>(null);
 
+  const refreshLive = useCallback(async (signal?: AbortSignal) => {
+    const result = await fetchCustomerNotifications({ signal });
+    if (signal?.aborted) {
+      return;
+    }
+    if (result.kind === 'ready') {
+      setLiveItems(result.items);
+      setLiveError(null);
+    } else if (result.kind === 'empty') {
+      setLiveItems([]);
+      setLiveError(null);
+    } else {
+      setLiveItems([]);
+      setLiveError(result.message);
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     void (async () => {
       if (!UI_PREVIEW_MODE) {
+        await refreshLive(controller.signal);
         if (!cancelled) {
           setReady(true);
         }
@@ -67,23 +95,31 @@ export default function NotificationsScreen() {
     })();
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, []);
+  }, [refreshLive]);
 
   const items = useMemo(
-    () => (UI_PREVIEW_MODE ? applyInboxState(DEMO_NOTIFICATIONS, inbox) : []),
-    [inbox],
+    () => (UI_PREVIEW_MODE ? applyInboxState(DEMO_NOTIFICATIONS, inbox) : liveItems),
+    [inbox, liveItems],
   );
   const unreadCount = useMemo(() => countUnread(items), [items]);
 
   const handleOpen = useCallback(
     async (item: NotificationListItem) => {
-      if (!UI_PREVIEW_MODE) {
-        return;
-      }
-      if (item.isUnread) {
-        const next = await markNotificationRead(item.id);
-        setInbox(next);
+      if (UI_PREVIEW_MODE) {
+        if (item.isUnread) {
+          const next = await markNotificationRead(item.id);
+          setInbox(next);
+        }
+      } else if (item.isUnread) {
+        const ok = await markCustomerNotificationRead(item.id);
+        if (ok) {
+          setLiveItems((prev) =>
+            prev.map((row) => (row.id === item.id ? { ...row, isUnread: false, unread: false } : row)),
+          );
+          void refreshUnread();
+        }
       }
       const resolved = resolveNotificationRoute(item);
       if (resolved.kind === 'href') {
@@ -92,28 +128,48 @@ export default function NotificationsScreen() {
       }
       setDetails({ ...item, isUnread: false });
     },
-    [],
+    [refreshUnread],
   );
 
   const handleMarkAll = useCallback(async () => {
-    if (!UI_PREVIEW_MODE || items.length === 0) {
+    if (items.length === 0) {
       return;
     }
-    const next = await markAllNotificationsRead(items.map((item) => item.id));
-    setInbox(next);
-    showToast('success', 'All demo notifications marked as read.');
-  }, [items, showToast]);
+    if (UI_PREVIEW_MODE) {
+      const next = await markAllNotificationsRead(items.map((item) => item.id));
+      setInbox(next);
+      showToast('success', 'All demo notifications marked as read.');
+      return;
+    }
+    const ok = await markAllCustomerNotificationsRead();
+    if (ok) {
+      setLiveItems((prev) => prev.map((row) => ({ ...row, isUnread: false, unread: false })));
+      markInboxSeenLocally();
+      showToast('success', 'All notifications marked as read.');
+    } else {
+      showToast('error', 'Could not mark notifications as read.');
+    }
+  }, [items, showToast, markInboxSeenLocally]);
 
   const handleClearConfirm = useCallback(async () => {
     setClearOpen(false);
-    if (!UI_PREVIEW_MODE) {
+    if (UI_PREVIEW_MODE) {
+      const next = await clearNotificationInbox();
+      setInbox(next);
+      setDetails(null);
+      showToast('success', 'Demo notifications cleared locally.');
       return;
     }
-    const next = await clearNotificationInbox();
-    setInbox(next);
-    setDetails(null);
-    showToast('success', 'Demo notifications cleared locally.');
-  }, [showToast]);
+    const ok = await clearCustomerNotifications();
+    if (ok) {
+      setLiveItems([]);
+      setDetails(null);
+      markInboxSeenLocally();
+      showToast('success', 'Notifications cleared.');
+    } else {
+      showToast('error', 'Could not clear notifications.');
+    }
+  }, [showToast, markInboxSeenLocally]);
 
   const handleResetDemo = useCallback(async () => {
     const next = await resetNotificationInboxDemo();
@@ -155,13 +211,13 @@ export default function NotificationsScreen() {
           <View style={styles.headerBlock}>
             {UI_PREVIEW_MODE ? (
               <DemoBanner message="Demo inbox — alerts are fictional. Nothing is pushed to a device." />
+            ) : liveError ? (
+              <Text style={styles.errorText}>{liveError}</Text>
             ) : (
-              <BackendStatusBanner
-                title="Notifications Integration Pending"
-                badgeLabel="Coming Soon"
-                icon="bell"
-                message="Push notification registration and remote inbox APIs are not published yet. Alerts are never fabricated here."
-              />
+              <Text style={styles.liveHint}>
+                Order alerts sync from your account. Device push works after a development/release build
+                with google-services.json and notification permission granted.
+              </Text>
             )}
             <View style={styles.actionsRow}>
               <Text style={styles.unreadLabel}>
@@ -212,7 +268,7 @@ export default function NotificationsScreen() {
             <Text style={styles.emptyBody}>
               {UI_PREVIEW_MODE
                 ? 'No new notifications right now.'
-                : 'Order updates and store alerts will appear here once push notifications & inbox APIs are connected.'}
+                : 'Order updates will appear here when your orders change status.'}
             </Text>
             {UI_PREVIEW_MODE ? (
               <Pressable
@@ -246,7 +302,9 @@ export default function NotificationsScreen() {
           <Pressable style={styles.confirmCard} onPress={(event) => event.stopPropagation()}>
             <Text style={styles.confirmTitle}>Clear all notifications?</Text>
             <Text style={styles.confirmBody}>
-              This only clears the local demo inbox. No live alerts are deleted.
+              {UI_PREVIEW_MODE
+                ? 'This only clears the local demo inbox. No live alerts are deleted.'
+                : 'This clears your server inbox for this account.'}
             </Text>
             <View style={styles.confirmActions}>
               <Pressable
@@ -313,6 +371,17 @@ const styles = StyleSheet.create({
   headerBlock: {
     gap: 12,
     marginBottom: 12,
+  },
+  liveHint: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.textSecondary,
+  },
+  errorText: {
+    fontFamily: fonts.regular,
+    fontSize: 13,
+    color: colors.danger,
   },
   actionsRow: {
     flexDirection: 'row',

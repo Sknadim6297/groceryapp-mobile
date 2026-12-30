@@ -5,7 +5,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { colors, fonts } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalog, useEnsureCatalog } from '@/context/CatalogContext';
 import { findCatalogParent } from '@/data/subcategoryCatalog';
 import { findLiveCategoryParent } from '@/utils/liveCatalogMeta';
 import { enrichLiveCategoryTreePresentation } from '@/utils/catalogPresentationAssets';
@@ -22,6 +22,7 @@ function paramValue(value: string | string[] | undefined): string {
  * matching the quick-commerce browse structure.
  */
 export default function CategoryRedirectScreen() {
+  useEnsureCatalog();
   const { id } = useLocalSearchParams<{ id?: string | string[] }>();
   const parentId = paramValue(id);
   const { liveEnabled, products, remoteCategories, initialLoading } = useCatalog();

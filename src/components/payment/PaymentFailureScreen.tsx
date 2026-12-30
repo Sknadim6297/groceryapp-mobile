@@ -128,7 +128,7 @@ export function PaymentFailureScreen() {
 
   return (
     <View style={styles.screen}>
-      <AppScreenHeader title={title} fallbackHref="/checkout" />
+      <AppScreenHeader title={title} fallbackHref="/checkout" preferFallback />
       <ScrollView
         contentContainerStyle={[
           styles.content,
@@ -180,7 +180,7 @@ export function PaymentFailureScreen() {
           accessibilityRole="button"
           onPress={() =>
             router.replace(
-              UI_PREVIEW_MODE ? { pathname: '/payment', params: { method: 'cod' } } : '/payment',
+              UI_PREVIEW_MODE ? { pathname: '/checkout', params: { method: 'cod' } } : '/checkout',
             )
           }
           style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}>

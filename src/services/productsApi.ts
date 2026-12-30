@@ -36,6 +36,12 @@ type FetchProductsOptions = {
   /** When true, do not join an in-flight request (used after aborting a superseded refresh). */
   force?: boolean;
   pageSize?: number;
+  /** First page to fetch (default 1). Used to continue catalogue pagination after Home paints. */
+  startPage?: number;
+  /** Cap pages for this request (default PRODUCTS_MAX_PAGES). Use 1 for fast Home first paint. */
+  maxPages?: number;
+  /** When startPage > 1, catalogue rows already shown in the UI. */
+  seedProducts?: readonly DemoProduct[];
   /**
    * Called after each successful page so the UI can paint page 1 immediately
    * while later pages merge in. Not invoked for empty first pages.
@@ -46,12 +52,55 @@ type FetchProductsOptions = {
   ) => void;
 };
 
+type CatalogMemorySnapshot = {
+  company: string;
+  products: DemoProduct[];
+};
+
+let catalogMemorySnapshot: CatalogMemorySnapshot | null = null;
+
+/** Session in-memory catalogue for instant Home paint before network refresh. */
+export function readCatalogMemorySnapshot(company: string): DemoProduct[] | null {
+  const trimmed = company.trim();
+  if (!trimmed || !catalogMemorySnapshot || catalogMemorySnapshot.company !== trimmed) {
+    return null;
+  }
+  return catalogMemorySnapshot.products.length > 0 ? catalogMemorySnapshot.products : null;
+}
+
+export function writeCatalogMemorySnapshot(company: string, products: DemoProduct[]): void {
+  const trimmed = company.trim();
+  if (!trimmed || products.length === 0) {
+    return;
+  }
+  catalogMemorySnapshot = { company: trimmed, products };
+}
+
+/** @internal test helper */
+export function __resetCatalogMemorySnapshotForTests(): void {
+  catalogMemorySnapshot = null;
+}
+
 type InFlightEntry = {
   company: string;
   promise: Promise<ProductsApiResult>;
 };
 
 let inFlight: InFlightEntry | null = null;
+
+/** Remember which paginated list endpoint the backend exposes (catalogue vs legacy /products). */
+let activeProductsListPath: string | null = null;
+
+function productsListPathsForRequest(): string[] {
+  if (activeProductsListPath) {
+    return [activeProductsListPath];
+  }
+  return [PRODUCTS_API.catalogue, PRODUCTS_API.list];
+}
+
+function shouldFallbackFromCatalogueToLegacy(path: string, status: number): boolean {
+  return path === PRODUCTS_API.catalogue && (status === 404 || status === 405);
+}
 
 const FAILURE_STATUS = /^(false|fail|failed|error|invalid)$/i;
 const BRAND_IMAGE_PATH = '/api/values/brand-image';
@@ -112,7 +161,8 @@ function resolveBrandImageUrl(value: unknown): string | null {
   }
 }
 
-function resolveProductImageUrl(value: unknown, productId: string): string | null {
+/** Validates catalogue product-image URLs from the API (thumb list cards or full PDP slots). */
+export function resolveProductImageUrl(value: unknown, productId: string): string | null {
   const imagePath = textField(value);
   if (!imagePath || !/^\d+$/.test(productId)) {
     return null;
@@ -120,12 +170,16 @@ function resolveProductImageUrl(value: unknown, productId: string): string | nul
 
   try {
     const url = new URL(imagePath, `${API_BASE_URL}/`);
+    const slot = url.searchParams.get('slot') ?? '1';
+    const variant = (url.searchParams.get('variant') ?? 'thumb').toLowerCase();
     if (
       (url.protocol !== 'http:' && url.protocol !== 'https:') ||
       url.origin !== new URL(API_BASE_URL).origin ||
       url.pathname !== PRODUCT_IMAGE_PATH ||
       url.searchParams.get('company') !== PRODUCTS_COMPANY ||
-      url.searchParams.get('productId') !== productId
+      url.searchParams.get('productId') !== productId ||
+      !/^[1-4]$/.test(slot) ||
+      (variant !== 'thumb' && variant !== 'full')
     ) {
       return null;
     }
@@ -389,6 +443,59 @@ function isTransientHttpStatus(status: number): boolean {
   return status === 0 || status === 408 || status === 429 || status >= 500;
 }
 
+function mapProductsPageBody(
+  body: unknown,
+  page: number,
+  pageSize: number,
+  listPath: string,
+  started: number,
+  company: string,
+  attempt: number,
+): ProductsApiResult {
+  if (looksLikeFailure(body)) {
+    return {
+      ok: false,
+      message:
+        serverMessage(body) ??
+        'The server did not return products for this company.',
+    };
+  }
+
+  const candidates = extractCandidateRecords(body);
+  const products: DemoProduct[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const mapped = mapProductRecord(candidate, { primaryImageOnly: true });
+    if (!mapped || seen.has(mapped.id)) {
+      continue;
+    }
+    seen.add(mapped.id);
+    products.push(mapped);
+  }
+
+  if (typeof globalThis !== 'undefined' && (globalThis as { __DEV__?: boolean }).__DEV__) {
+    console.info('[products-api]', {
+      endpoint: listPath,
+      company: `${company.slice(0, 2)}…${company.slice(-2)}`,
+      page,
+      pageSize,
+      ms: Date.now() - started,
+      rawCount: candidates.length,
+      mapped: products.length,
+      attempt: attempt + 1,
+    });
+  }
+
+  activeProductsListPath = listPath;
+  return {
+    ok: true,
+    products,
+    rawCount: candidates.length,
+    page,
+    hasMore: products.length >= pageSize,
+  };
+}
+
 async function fetchProductsPageOnce(
   company: string,
   page: number,
@@ -405,77 +512,54 @@ async function fetchProductsPageOnce(
       return { ok: false, message: 'Request cancelled.', cancelled: true };
     }
 
-    const started = Date.now();
-    const response = await getJson(
-      PRODUCTS_API.catalogue,
-      {
-        company,
-        page: String(page),
-        pageSize: String(pageSize),
-      },
-      { signal, timeoutMs: PRODUCTS_REQUEST_TIMEOUT_MS },
-    );
+    const paths = productsListPathsForRequest();
+  pathLoop:
+    for (const listPath of paths) {
+      const started = Date.now();
+      const response = await getJson(
+        listPath,
+        {
+          company,
+          page: String(page),
+          pageSize: String(pageSize),
+        },
+        { signal, timeoutMs: PRODUCTS_REQUEST_TIMEOUT_MS },
+      );
 
-    if (isCancelledApiResult(response) || signal?.aborted) {
-      return { ok: false, message: 'Request cancelled.', cancelled: true };
-    }
-
-    if (response.status >= 200 && response.status < 300) {
-      if (looksLikeFailure(response.body)) {
-        return {
-          ok: false,
-          message:
-            serverMessage(response.body) ??
-            'The server did not return products for this company.',
-        };
+      if (isCancelledApiResult(response) || signal?.aborted) {
+        return { ok: false, message: 'Request cancelled.', cancelled: true };
       }
 
-      const candidates = extractCandidateRecords(response.body);
-      const products: DemoProduct[] = [];
-      const seen = new Set<string>();
-      for (const candidate of candidates) {
-        const mapped = mapProductRecord(candidate, { primaryImageOnly: true });
-        if (!mapped || seen.has(mapped.id)) {
-          continue;
-        }
-        seen.add(mapped.id);
-        products.push(mapped);
-      }
-
-      if (typeof globalThis !== 'undefined' && (globalThis as { __DEV__?: boolean }).__DEV__) {
-        console.info('[products-api]', {
-          company: `${company.slice(0, 2)}…${company.slice(-2)}`,
+      if (response.status >= 200 && response.status < 300) {
+        return mapProductsPageBody(
+          response.body,
           page,
           pageSize,
-          ms: Date.now() - started,
-          rawCount: candidates.length,
-          mapped: products.length,
-          attempt: attempt + 1,
-        });
+          listPath,
+          started,
+          company,
+          attempt,
+        );
       }
 
-      // Empty page is a valid end-of-catalogue (or empty store), not a transport failure.
-      return {
-        ok: true,
-        products,
-        rawCount: candidates.length,
-        page,
-        hasMore: products.length >= pageSize,
+      if (shouldFallbackFromCatalogueToLegacy(listPath, response.status)) {
+        continue pathLoop;
+      }
+
+      lastFailure = {
+        ok: false,
+        message:
+          serverMessage(response.body) ??
+          (response.status === 0
+            ? 'Unable to connect. Please try again.'
+            : `Products request failed (${response.status}).`),
       };
-    }
 
-    lastFailure = {
-      ok: false,
-      message:
-        serverMessage(response.body) ??
-        (response.status === 0
-          ? 'Unable to connect. Please try again.'
-          : `Products request failed (${response.status}).`),
-    };
-
-    const shouldRetry = isTransientHttpStatus(response.status) && attempt < MAX_TRANSIENT_RETRIES;
-    if (!shouldRetry) {
-      return lastFailure;
+      const shouldRetry = isTransientHttpStatus(response.status) && attempt < MAX_TRANSIENT_RETRIES;
+      if (!shouldRetry) {
+        return lastFailure;
+      }
+      break pathLoop;
     }
 
     const delay = RETRY_BASE_DELAY_MS * 2 ** attempt;
@@ -505,7 +589,13 @@ export async function fetchProducts(
     };
   }
 
-  if (!options?.force && inFlight && inFlight.company === trimmed) {
+  const startPage = Math.max(1, options?.startPage ?? 1);
+  if (
+    startPage === 1 &&
+    !options?.force &&
+    inFlight &&
+    inFlight.company === trimmed
+  ) {
     return inFlight.promise;
   }
 
@@ -515,15 +605,21 @@ export async function fetchProducts(
   );
   const signal = options?.signal;
   const onPage = options?.onPage;
+  const pageLimit = Math.min(
+    PRODUCTS_MAX_PAGES,
+    Math.max(1, options?.maxPages ?? PRODUCTS_MAX_PAGES),
+  );
 
   const promise = (async (): Promise<ProductsApiResult> => {
-    const accumulated: DemoProduct[] = [];
-    const seen = new Set<string>();
+    const seed = options?.seedProducts ?? [];
+    const accumulated: DemoProduct[] = [...seed];
+    const seen = new Set<string>(seed.map((row) => row.id));
     let rawCount = 0;
-    let page = 1;
+    let page = startPage;
     let hasMore = true;
+    let pagesFetched = 0;
 
-    while (hasMore && page <= PRODUCTS_MAX_PAGES) {
+    while (hasMore && page <= PRODUCTS_MAX_PAGES && pagesFetched < pageLimit) {
       if (signal?.aborted) {
         return { ok: false, message: 'Request cancelled.', cancelled: true };
       }
@@ -559,30 +655,39 @@ export async function fetchProducts(
         accumulated: accumulated.length,
       });
 
+      pagesFetched += 1;
       if (!hasMore) {
         break;
       }
       page += 1;
     }
 
+    const stoppedEarly = hasMore && pagesFetched >= pageLimit;
+    if (accumulated.length > 0) {
+      writeCatalogMemorySnapshot(trimmed, accumulated);
+    }
+
     return {
       ok: true,
       products: accumulated,
       rawCount,
-      page: Math.max(1, page),
-      hasMore: false,
+      page: Math.max(startPage, page),
+      hasMore: stoppedEarly,
     };
   })().finally(() => {
-    if (inFlight?.promise === promise) {
+    if (startPage === 1 && inFlight?.promise === promise) {
       inFlight = null;
     }
   });
 
-  inFlight = { company: trimmed, promise };
+  if (startPage === 1) {
+    inFlight = { company: trimmed, promise };
+  }
   return promise;
 }
 
 /** @internal test helper — clears in-flight join state. */
 export function __resetProductsFetchStateForTests() {
   inFlight = null;
+  activeProductsListPath = null;
 }

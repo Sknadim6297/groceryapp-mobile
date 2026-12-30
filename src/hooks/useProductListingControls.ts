@@ -25,6 +25,8 @@ type UseProductListingControlsArgs = {
   query: string;
   /** Active Shop sidebar shelf — default scope when not searching / multi-selecting. */
   activeShelfId?: string;
+  /** Product ids in the current scope, used when `shelfId` carries the filter grouping. */
+  scopeProductIds?: ReadonlySet<string>;
   /** Reset filters when this key changes (e.g. active shelf id). Sort is preserved unless seedKey changes. */
   scopeKey: string;
   /** Seed from URL / navigation state. */
@@ -44,6 +46,7 @@ export function useProductListingControls({
   pool,
   query,
   activeShelfId,
+  scopeProductIds,
   scopeKey,
   seedFilters,
   seedSort,
@@ -64,6 +67,8 @@ export function useProductListingControls({
 
   if (seedKey !== seenSeed) {
     setSeenSeed(seedKey);
+    // A new seed wins over the scope reset that arrives in the same navigation.
+    setSeenScope(scopeKey);
     setFilters(seedFilters ? cloneFilters(seedFilters) : createDefaultFilters());
     setSort(seedSort ?? DEFAULT_PRODUCT_SORT);
   } else if (scopeKey !== seenScope) {
@@ -85,8 +90,9 @@ export function useProductListingControls({
         stockFilterSupported,
         ratingFilterSupported,
         activeShelfId,
+        scopeProductIds,
       }),
-    [activeShelfId, filters, pool, query, ratingFilterSupported, sort, stockFilterSupported],
+    [activeShelfId, scopeProductIds, filters, pool, query, ratingFilterSupported, sort, stockFilterSupported],
   );
 
   const activeFilterCount = countActiveFilters(filters);
@@ -152,8 +158,9 @@ export function useProductListingControls({
         stockFilterSupported,
         ratingFilterSupported,
         activeShelfId,
+        scopeProductIds,
       }).length,
-    [activeShelfId, pool, query, ratingFilterSupported, sort, stockFilterSupported],
+    [activeShelfId, scopeProductIds, pool, query, ratingFilterSupported, sort, stockFilterSupported],
   );
 
   return {

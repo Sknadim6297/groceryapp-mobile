@@ -167,6 +167,7 @@ export function buildCashfreePaymentRequest(input: {
   isCartCheckout?: boolean;
   extraInstructions?: string;
   clientOrderId?: string;
+  couponCode?: string;
 }): CashfreePaymentCreateRequest {
   const phone = input.customerPhone.replace(/\D/g, '').slice(-10);
   const name = input.customerName.trim() || 'Mayapur Bazaar Customer';
@@ -185,6 +186,9 @@ export function buildCashfreePaymentRequest(input: {
     DeliveryCharge: roundCurrency(input.bill.deliveryFee),
     DiscountAmount: roundCurrency(input.bill.discount),
     TotalAmount: roundCurrency(input.bill.grandTotal),
+    ...(input.couponCode?.trim()
+      ? { CouponCode: input.couponCode.trim().toUpperCase() }
+      : {}),
     DeliveryAddress: buildCashfreeDeliveryAddress({
       location: input.location,
       receiverName: name,
@@ -197,10 +201,6 @@ export function buildCashfreePaymentRequest(input: {
 
 function preparePaymentPayload(request: CashfreePaymentCreateRequest):
   { payload: CashfreePaymentCreateRequest } | { message: string } {
-  const totalAmount = roundCurrency(Number(request.TotalAmount));
-  if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
-    return { message: 'A valid payable total amount is required.' };
-  }
   if (request.ClientOrderId && !/^A[0-9A-F]{18}$/i.test(request.ClientOrderId.trim())) {
     return { message: 'The checkout request ID is invalid. Restart checkout before trying again.' };
   }
@@ -240,6 +240,23 @@ function preparePaymentPayload(request: CashfreePaymentCreateRequest):
     return { message: 'One or more cart items are invalid.' };
   }
 
+  const subtotal = roundCurrency(Number(request.Subtotal));
+  const deliveryCharge = roundCurrency(Number(request.DeliveryCharge));
+  let discountAmount = roundCurrency(Number(request.DiscountAmount));
+  const couponCode = request.CouponCode?.trim().toUpperCase() || '';
+  // Discount requires a coupon code — never send a reduced total without the code the server will quote.
+  if (!couponCode) {
+    discountAmount = 0;
+  }
+  if (discountAmount < 0 || discountAmount > subtotal) {
+    return { message: 'Coupon discount is invalid for this cart total.' };
+  }
+  // Payable must match Subtotal + Delivery − Discount (same formula as the API).
+  const derivedTotal = roundCurrency(subtotal + deliveryCharge - discountAmount);
+  if (!Number.isFinite(derivedTotal) || derivedTotal <= 0) {
+    return { message: 'A valid payable total amount is required.' };
+  }
+
   const payload: CashfreePaymentCreateRequest = {
     ...(request.ClientOrderId?.trim() ? { ClientOrderId: request.ClientOrderId.trim().toUpperCase() } : {}),
     CustomerId: request.CustomerId.trim() || phone,
@@ -250,10 +267,11 @@ function preparePaymentPayload(request: CashfreePaymentCreateRequest):
     IsCartCheckout: request.IsCartCheckout,
     PaymentMode: request.PaymentMode.trim() || 'ONLINE',
     Currency: request.Currency.trim() || 'INR',
-    Subtotal: roundCurrency(Number(request.Subtotal)),
-    DeliveryCharge: roundCurrency(Number(request.DeliveryCharge)),
-    DiscountAmount: roundCurrency(Number(request.DiscountAmount)),
-    TotalAmount: totalAmount,
+    Subtotal: subtotal,
+    DeliveryCharge: deliveryCharge,
+    DiscountAmount: discountAmount,
+    TotalAmount: derivedTotal,
+    ...(couponCode ? { CouponCode: couponCode } : {}),
     DeliveryAddress: {
       AddressId: addr.AddressId.trim(),
       ReceiverName: addr.ReceiverName.trim() || request.CustomerName.trim() || 'Mayapur Bazaar Customer',

@@ -1,23 +1,20 @@
 import { useMemo, useState } from 'react';
-import {
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  useWindowDimensions,
-  View,
-} from 'react-native';
+import { ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { PriceRangeDualSlider } from '@/components/catalog/PriceRangeDualSlider';
-import { AppIcon } from '@/components/ui/AppIcon';
-import { colors, fonts, radii, shadow } from '@/constants/theme';
+import { AppIcon, type AppIconName } from '@/components/ui/AppIcon';
+import { BottomSheet } from '@/components/ui/BottomSheet';
+import { PressScale } from '@/components/ui/Motion';
+import { colors, control, fonts, radii } from '@/constants/theme';
+import { useKeyboardOverlap } from '@/hooks/useKeyboardOverlap';
 import type { CategoryFilterOption, FilterStarRating, ProductFiltersState } from '@/types/productFilters';
+import { hapticSelection } from '@/utils/haptics';
 import {
+  availablePriceRanges,
   catalogueHasRatingSignals,
   cloneFilters,
+  countActiveFilters,
   createDefaultFilters,
   FILTER_STAR_OPTIONS,
   filtersEqual,
@@ -25,6 +22,8 @@ import {
   priceBoundsFromPool,
   type ListedProduct,
 } from '@/utils/productFilters';
+
+const COLLAPSED_CATEGORIES = 8;
 
 type ProductFiltersSheetProps = {
   visible: boolean;
@@ -36,6 +35,8 @@ type ProductFiltersSheetProps = {
   previewCount: (draft: ProductFiltersState) => number;
   onApply: (next: ProductFiltersState) => void;
   onClose: () => void;
+  categoryTitle?: string;
+  subtitle?: string;
 };
 
 export function ProductFiltersSheet({
@@ -47,24 +48,33 @@ export function ProductFiltersSheet({
   previewCount,
   onApply,
   onClose,
+  categoryTitle = 'Categories',
+  subtitle,
 }: ProductFiltersSheetProps) {
   const insets = useSafeAreaInsets();
+  const keyboardOverlap = useKeyboardOverlap();
   const { height } = useWindowDimensions();
-  const sheetHeight = Math.min(Math.round(height * 0.88), 760);
+  const maxHeight = Math.min(Math.round(height * 0.88), 760);
   const [draft, setDraft] = useState<ProductFiltersState>(() => cloneFilters(applied));
   const [draftForOpen, setDraftForOpen] = useState(false);
   const [syncedApplied, setSyncedApplied] = useState(applied);
   const [minText, setMinText] = useState('');
   const [maxText, setMaxText] = useState('');
+  const [expanded, setExpanded] = useState(false);
 
   const bounds = useMemo(() => priceBoundsFromPool(pricePool), [pricePool]);
   const ratingSupported = useMemo(() => catalogueHasRatingSignals(pricePool), [pricePool]);
+  const presets = useMemo(
+    () => availablePriceRanges(pricePool).filter((option) => option.id !== 'all'),
+    [pricePool],
+  );
 
   if (visible && (!draftForOpen || !filtersEqual(syncedApplied, applied))) {
     setDraftForOpen(true);
     setSyncedApplied(applied);
     const next = cloneFilters(applied);
     setDraft(next);
+    setExpanded(false);
     setMinText(String(next.priceMin ?? bounds.min));
     setMaxText(String(next.priceMax ?? bounds.max));
   } else if (!visible && draftForOpen) {
@@ -73,9 +83,17 @@ export function ProductFiltersSheet({
 
   const displayLow = draft.priceMin ?? bounds.min;
   const displayHigh = draft.priceMax ?? bounds.max;
-  const matchCount = previewCount(draft);
-  const applyDisabled = matchCount === 0;
-  const allCategoriesSelected = draft.categoryIds.length === 0;
+  const matchCount = visible ? previewCount(draft) : 0;
+  const draftCount = countActiveFilters(draft);
+  // Clearing every filter is always allowed, even when the listing itself is empty.
+  const applyDisabled = matchCount === 0 && draftCount > 0;
+  const applyLabel = applyDisabled
+    ? 'No matches'
+    : `Show ${matchCount} ${matchCount === 1 ? 'item' : 'items'}`;
+  const shownCategories = expanded
+    ? categories
+    : categories.filter((c, index) => index < COLLAPSED_CATEGORIES || draft.categoryIds.includes(c.id));
+  const hiddenCount = categories.length - shownCategories.length;
 
   function toggleCategory(id: string) {
     setDraft((current) => {
@@ -87,38 +105,35 @@ export function ProductFiltersSheet({
     });
   }
 
-  function selectAllCategories() {
-    setDraft((current) => ({ ...current, categoryIds: [] }));
+  function setPrice(priceMin: number | null, priceMax: number | null) {
+    setDraft((current) => ({ ...current, priceMin, priceMax }));
+    setMinText(String(priceMin ?? bounds.min));
+    setMaxText(String(priceMax ?? bounds.max));
   }
 
   function setPriceRange(low: number, high: number) {
     const nextLow = Math.max(bounds.min, Math.min(low, high - 1));
     const nextHigh = Math.min(bounds.max, Math.max(high, nextLow + 1));
-    setDraft((current) => ({
-      ...current,
-      priceMin: nextLow <= bounds.min && nextHigh >= bounds.max ? null : nextLow,
-      priceMax: nextLow <= bounds.min && nextHigh >= bounds.max ? null : nextHigh,
-    }));
-    setMinText(String(nextLow));
-    setMaxText(String(nextHigh));
+    setPrice(nextLow <= bounds.min ? null : nextLow, nextHigh >= bounds.max ? null : nextHigh);
   }
 
   function commitMinText(raw: string) {
     const parsed = parsePriceInput(raw);
-    if (parsed == null) {
+    if (parsed == null || parsed === displayLow) {
       setMinText(String(displayLow));
       return;
     }
-    setPriceRange(parsed, displayHigh);
+    setPriceRange(parsed, Math.max(displayHigh, bounds.min + 1));
   }
 
   function commitMaxText(raw: string) {
     const parsed = parsePriceInput(raw);
-    if (parsed == null) {
+    if (parsed == null || parsed === displayHigh) {
       setMaxText(String(displayHigh));
       return;
     }
-    setPriceRange(displayLow, parsed);
+    const low = Math.min(displayLow, bounds.max - 1);
+    setPriceRange(Math.min(low, Math.max(bounds.min, parsed - 1)), parsed);
   }
 
   function toggleStar(star: FilterStarRating) {
@@ -139,426 +154,409 @@ export function ProductFiltersSheet({
     setMaxText(String(bounds.max));
   }
 
-  function apply() {
-    if (applyDisabled) {
-      return;
-    }
-    onApply(draft);
-  }
-
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
-      <View style={styles.root}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Dismiss filters"
-          onPress={onClose}
-          style={styles.backdrop}
-        />
-        <View style={[styles.sheet, { height: sheetHeight }]} testID="product-filters-sheet">
-          <View style={styles.handleWrap}>
-            <View style={styles.handle} />
-          </View>
-
-          <View style={styles.header}>
-            <Text style={styles.title}>Filters</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Close filters"
-              onPress={onClose}
-              hitSlop={10}
-              style={styles.close}
-              testID="product-filters-close">
-              <AppIcon name="close" color={colors.text} size={20} />
-            </Pressable>
-          </View>
-          <View style={styles.divider} />
-
-          <ScrollView
-            style={styles.scroll}
-            contentContainerStyle={styles.scrollContent}
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled">
-            <Text style={styles.sectionTitle}>Categories:</Text>
-            <View style={styles.categoryGrid}>
-              <FilterCheckRow
-                label="All"
-                checked={allCategoriesSelected}
-                onPress={selectAllCategories}
-                testID="filter-category-all"
+    <BottomSheet
+      visible={visible}
+      title="Filters"
+      subtitle={subtitle}
+      name="filters"
+      onClose={onClose}
+      style={{ maxHeight, paddingBottom: keyboardOverlap }}
+      testID="product-filters-sheet"
+      closeTestID="product-filters-close">
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled">
+        <View style={styles.section}>
+          <Text accessibilityRole="header" style={styles.sectionTitle}>
+            Offers & availability
+          </Text>
+          <View style={styles.chips}>
+            <FilterChip
+              label="On sale"
+              icon="percent"
+              checked={draft.discountedOnly}
+              onPress={() => setDraft((current) => ({ ...current, discountedOnly: !current.discountedOnly }))}
+              testID="filter-discounted"
+            />
+            {stockFilterSupported ? (
+              <FilterChip
+                label="In stock"
+                icon="box"
+                checked={draft.inStockOnly}
+                onPress={() => setDraft((current) => ({ ...current, inStockOnly: !current.inStockOnly }))}
+                testID="filter-in-stock"
               />
-              {categories.map((category) => {
-                const selected = draft.categoryIds.includes(category.id);
+            ) : null}
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <Text accessibilityRole="header" style={styles.sectionTitle}>
+            Price
+          </Text>
+          {presets.length > 1 ? (
+            <View style={styles.chips}>
+              {presets.map((preset) => {
+                const checked = draft.priceMin === preset.min && draft.priceMax === preset.max;
                 return (
-                  <FilterCheckRow
-                    key={category.id}
-                    label={`${category.name} (${category.count})`}
-                    checked={selected}
-                    onPress={() => toggleCategory(category.id)}
-                    testID={`filter-category-${category.id}`}
+                  <FilterChip
+                    key={preset.id}
+                    label={preset.label}
+                    checked={checked}
+                    onPress={() => (checked ? setPrice(null, null) : setPrice(preset.min, preset.max))}
+                    testID={`filter-price-${preset.id}`}
                   />
                 );
               })}
             </View>
-
-            <Text style={styles.sectionTitle}>Pricing:</Text>
-            <View style={styles.priceInputs}>
-              <View style={styles.priceField}>
-                <Text style={styles.priceFieldLabel}>Min</Text>
-                <TextInput
-                  value={minText}
-                  onChangeText={setMinText}
-                  onBlur={() => commitMinText(minText)}
-                  onSubmitEditing={() => commitMinText(minText)}
-                  keyboardType="numeric"
-                  returnKeyType="done"
-                  style={styles.priceInput}
-                  accessibilityLabel="Minimum price"
-                  testID="filter-price-min"
-                />
-              </View>
-              <View style={styles.priceField}>
-                <Text style={styles.priceFieldLabel}>Max</Text>
-                <TextInput
-                  value={maxText}
-                  onChangeText={setMaxText}
-                  onBlur={() => commitMaxText(maxText)}
-                  onSubmitEditing={() => commitMaxText(maxText)}
-                  keyboardType="numeric"
-                  returnKeyType="done"
-                  style={styles.priceInput}
-                  accessibilityLabel="Maximum price"
-                  testID="filter-price-max"
-                />
-              </View>
-            </View>
-            <PriceRangeDualSlider
-              boundMin={bounds.min}
-              boundMax={bounds.max}
-              low={displayLow}
-              high={displayHigh}
-              onChange={setPriceRange}
+          ) : null}
+          <View style={styles.priceInputs}>
+            <PriceField
+              label="Min"
+              value={minText}
+              onChange={setMinText}
+              onCommit={() => commitMinText(minText)}
+              accessibilityLabel="Minimum price"
+              testID="filter-price-min"
             />
-
-            <Text style={styles.sectionTitle}>Product Status:</Text>
-            <View style={styles.statusRow}>
-              {stockFilterSupported ? (
-                <FilterCheckRow
-                  label="In Stock"
-                  checked={draft.inStockOnly}
-                  onPress={() => setDraft((current) => ({ ...current, inStockOnly: !current.inStockOnly }))}
-                  testID="filter-in-stock"
-                  compact
-                />
-              ) : (
-                <View style={[styles.checkRow, styles.checkRowCompact, styles.disabledChip]} testID="filter-in-stock-unavailable">
-                  <View style={styles.checkbox} />
-                  <Text style={styles.disabledLabel}>In Stock</Text>
-                </View>
-              )}
-              <FilterCheckRow
-                label="On Sale"
-                checked={draft.discountedOnly}
-                onPress={() => setDraft((current) => ({ ...current, discountedOnly: !current.discountedOnly }))}
-                testID="filter-discounted"
-                compact
-              />
-            </View>
-            {!stockFilterSupported ? (
-              <Text style={styles.hint}>Live stock is not published on catalogue items yet.</Text>
-            ) : null}
-
-            <Text style={styles.sectionTitle}>Rating Stars:</Text>
-            {ratingSupported ? (
-              <View style={styles.statusRow}>
-                {FILTER_STAR_OPTIONS.map((option) => {
-                  const checked = draft.ratingStars.includes(option.id);
-                  return (
-                    <FilterCheckRow
-                      key={option.id}
-                      label={option.label}
-                      checked={checked}
-                      onPress={() => toggleStar(option.id)}
-                      testID={`filter-star-${option.id}`}
-                      compact
-                    />
-                  );
-                })}
-              </View>
-            ) : (
-              <Text style={styles.hint} testID="filter-rating-unavailable">
-                Product ratings are not published on this catalogue yet.
-              </Text>
-            )}
-          </ScrollView>
-
-          <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Reset filters"
-              onPress={clearDraft}
-              style={({ pressed }) => [styles.resetButton, pressed && styles.pressed]}
-              testID="product-filters-clear">
-              <Text style={styles.resetLabel}>Reset</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                applyDisabled ? 'No matching products' : `Show results, ${matchCount} products`
-              }
-              accessibilityState={{ disabled: applyDisabled }}
-              disabled={applyDisabled}
-              onPress={apply}
-              style={({ pressed }) => [
-                styles.showButton,
-                applyDisabled && styles.showDisabled,
-                pressed && !applyDisabled && styles.pressed,
-              ]}
-              testID="product-filters-apply">
-              <Text style={styles.showLabel}>
-                {applyDisabled ? 'No matches' : 'Show Results'}
-              </Text>
-            </Pressable>
+            <View style={styles.priceDash} />
+            <PriceField
+              label="Max"
+              value={maxText}
+              onChange={setMaxText}
+              onCommit={() => commitMaxText(maxText)}
+              accessibilityLabel="Maximum price"
+              testID="filter-price-max"
+            />
           </View>
+          <PriceRangeDualSlider
+            boundMin={bounds.min}
+            boundMax={bounds.max}
+            low={displayLow}
+            high={displayHigh}
+            onChange={setPriceRange}
+          />
         </View>
+
+        {categories.length > 0 ? (
+          <View style={styles.section}>
+            <Text accessibilityRole="header" style={styles.sectionTitle}>
+              {categoryTitle}
+            </Text>
+            <View style={styles.chips}>
+              <FilterChip
+                label="All"
+                checked={draft.categoryIds.length === 0}
+                onPress={() => setDraft((current) => ({ ...current, categoryIds: [] }))}
+                testID="filter-category-all"
+              />
+              {shownCategories.map((category) => (
+                <FilterChip
+                  key={category.id}
+                  label={category.name}
+                  count={category.count}
+                  checked={draft.categoryIds.includes(category.id)}
+                  onPress={() => toggleCategory(category.id)}
+                  testID={`filter-category-${category.id}`}
+                />
+              ))}
+              {hiddenCount > 0 ? (
+                <PressScale
+                  accessibilityRole="button"
+                  accessibilityLabel={`Show ${hiddenCount} more`}
+                  onPress={() => setExpanded(true)}
+                  style={styles.more}
+                  testID="filter-category-more">
+                  <Text style={styles.moreLabel}>+{hiddenCount} more</Text>
+                </PressScale>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+
+        {ratingSupported ? (
+          <View style={styles.section}>
+            <Text accessibilityRole="header" style={styles.sectionTitle}>
+              Rating
+            </Text>
+            <View style={styles.chips}>
+              {FILTER_STAR_OPTIONS.map((option) => (
+                <FilterChip
+                  key={option.id}
+                  label={option.label}
+                  icon="star"
+                  checked={draft.ratingStars.includes(option.id)}
+                  onPress={() => toggleStar(option.id)}
+                  testID={`filter-star-${option.id}`}
+                />
+              ))}
+            </View>
+          </View>
+        ) : null}
+      </ScrollView>
+
+      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+        <PressScale
+          accessibilityRole="button"
+          accessibilityLabel="Reset filters"
+          onPress={clearDraft}
+          style={styles.resetButton}
+          testID="product-filters-clear">
+          <Text style={styles.buttonLabel}>Reset</Text>
+        </PressScale>
+        <PressScale
+          accessibilityRole="button"
+          accessibilityLabel={applyDisabled ? 'No matching products' : applyLabel}
+          accessibilityState={{ disabled: applyDisabled }}
+          aria-disabled={applyDisabled}
+          disabled={applyDisabled}
+          onPress={() => {
+            void hapticSelection();
+            onApply(draft);
+          }}
+          style={[styles.showButton, applyDisabled && styles.showDisabled]}
+          testID="product-filters-apply">
+          <Text numberOfLines={1} style={[styles.buttonLabel, !applyDisabled && styles.showLabel]}>
+            {applyLabel}
+          </Text>
+        </PressScale>
       </View>
-    </Modal>
+    </BottomSheet>
   );
 }
 
-function FilterCheckRow({
+function PriceField({
   label,
+  value,
+  onChange,
+  onCommit,
+  accessibilityLabel,
+  testID,
+}: {
+  label: string;
+  value: string;
+  onChange: (next: string) => void;
+  onCommit: () => void;
+  accessibilityLabel: string;
+  testID: string;
+}) {
+  return (
+    <View style={styles.priceField}>
+      <Text style={styles.priceLabel}>{label}</Text>
+      <Text style={styles.rupee}>₹</Text>
+      <TextInput
+        value={value}
+        onChangeText={onChange}
+        onBlur={onCommit}
+        onSubmitEditing={onCommit}
+        keyboardType="numeric"
+        returnKeyType="done"
+        selectTextOnFocus
+        style={styles.priceInput}
+        accessibilityLabel={accessibilityLabel}
+        testID={testID}
+      />
+    </View>
+  );
+}
+
+function FilterChip({
+  label,
+  count,
+  icon,
   checked,
   onPress,
   testID,
-  compact = false,
 }: {
   label: string;
+  count?: number;
+  icon?: AppIconName;
   checked: boolean;
   onPress: () => void;
   testID: string;
-  compact?: boolean;
 }) {
+  const glyph = checked ? 'check' : icon;
   return (
-    <Pressable
+    <PressScale
       accessibilityRole="checkbox"
       accessibilityState={{ checked }}
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.checkRow,
-        compact && styles.checkRowCompact,
-        pressed && styles.pressed,
-      ]}
+      aria-checked={checked}
+      accessibilityLabel={count != null ? `${label} (${count})` : label}
+      hitSlop={{ top: 3, bottom: 3 }}
+      onPress={() => {
+        void hapticSelection();
+        onPress();
+      }}
+      style={[styles.chip, checked && styles.chipChecked]}
       testID={testID}>
-      <View style={[styles.checkbox, checked && styles.checkboxChecked]}>
-        {checked ? <AppIcon name="check" color={colors.text} size={12} /> : null}
-      </View>
-      <Text style={styles.checkLabel} numberOfLines={2}>
+      {glyph ? (
+        <AppIcon name={glyph} color={checked ? colors.primary : colors.primaryInk} size={14} strokeWidth={2.4} />
+      ) : null}
+      <Text style={[styles.chipLabel, checked && styles.chipLabelChecked]} numberOfLines={1}>
         {label}
       </Text>
-    </Pressable>
+      {count != null ? <Text style={[styles.chipCount, checked && styles.chipCountChecked]}>{count}</Text> : null}
+    </PressScale>
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(17, 24, 39, 0.42)',
-  },
-  sheet: {
-    backgroundColor: colors.white,
-    borderTopLeftRadius: radii.sheet,
-    borderTopRightRadius: radii.sheet,
-    ...shadow.card,
-  },
-  handleWrap: {
-    alignItems: 'center',
-    paddingTop: 10,
-    paddingBottom: 2,
-  },
-  handle: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: '#D1D5DB',
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    minHeight: 48,
-    paddingHorizontal: 18,
-    paddingBottom: 6,
-  },
-  title: {
-    fontFamily: fonts.bold,
-    fontSize: 20,
-    lineHeight: 26,
-    color: colors.text,
-    letterSpacing: -0.2,
-  },
-  close: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.warmBackground,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  divider: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: colors.border,
-    marginHorizontal: 18,
-  },
   scroll: {
-    flex: 1,
+    flexGrow: 0,
+    flexShrink: 1,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderSubtle,
   },
   scrollContent: {
     paddingHorizontal: 18,
-    paddingTop: 14,
-    paddingBottom: 20,
-    gap: 8,
+    paddingVertical: 16,
+    gap: 22,
+  },
+  section: {
+    gap: 10,
   },
   sectionTitle: {
-    marginTop: 10,
     fontFamily: fonts.bold,
     fontSize: 15,
     lineHeight: 20,
     color: colors.text,
   },
-  categoryGrid: {
+  chips: {
     flexDirection: 'row',
     flexWrap: 'wrap',
+    gap: 8,
   },
-  checkRow: {
-    width: '50%',
+  chip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    minHeight: 44,
-    paddingVertical: 6,
-    paddingRight: 8,
+    gap: 6,
+    minHeight: 38,
+    maxWidth: '100%',
+    paddingHorizontal: 13,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
+    backgroundColor: colors.cream,
   },
-  checkRowCompact: {
-    width: 'auto',
-    flexGrow: 1,
-    flexBasis: '30%',
-    minWidth: 96,
+  chipChecked: {
+    backgroundColor: colors.ink,
+    borderColor: colors.ink,
   },
-  checkbox: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-    backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  checkboxChecked: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primaryDark,
-  },
-  checkLabel: {
-    flex: 1,
-    fontFamily: fonts.medium,
-    fontSize: 14,
+  chipLabel: {
+    flexShrink: 1,
+    fontFamily: fonts.semibold,
+    fontSize: 13,
     lineHeight: 18,
     color: colors.text,
   },
-  priceInputs: {
-    flexDirection: 'row',
-    gap: 12,
+  chipLabelChecked: {
+    color: colors.white,
   },
-  priceField: {
-    flex: 1,
-    gap: 6,
-  },
-  priceFieldLabel: {
+  chipCount: {
     fontFamily: fonts.medium,
-    fontSize: 12,
-    color: colors.textSecondary,
-  },
-  priceInput: {
-    minHeight: 44,
-    borderRadius: radii.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    backgroundColor: colors.warmBackground,
-    paddingHorizontal: 12,
-    fontFamily: fonts.semibold,
-    fontSize: 15,
-    color: colors.text,
-  },
-  statusRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 4,
-  },
-  disabledChip: {
-    opacity: 0.55,
-  },
-  disabledLabel: {
-    flex: 1,
-    fontFamily: fonts.medium,
-    fontSize: 14,
-    color: colors.textSecondary,
-  },
-  hint: {
-    fontFamily: fonts.regular,
     fontSize: 12,
     lineHeight: 16,
     color: colors.textSecondary,
-    marginTop: -2,
+  },
+  chipCountChecked: {
+    color: colors.brightYellow,
+  },
+  more: {
+    minHeight: 38,
+    paddingHorizontal: 10,
+    justifyContent: 'center',
+  },
+  moreLabel: {
+    fontFamily: fonts.bold,
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.primaryInk,
+  },
+  priceInputs: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  priceField: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: control.touch,
+    paddingHorizontal: 12,
+    borderRadius: radii.sm,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
+    backgroundColor: colors.surfaceMuted,
+  },
+  priceLabel: {
+    marginRight: 4,
+    fontFamily: fonts.medium,
+    fontSize: 12,
+    color: colors.textSecondary,
+  },
+  rupee: {
+    fontFamily: fonts.semibold,
+    fontSize: 14,
+    color: colors.text,
+  },
+  priceInput: {
+    flex: 1,
+    minWidth: 0,
+    paddingVertical: 10,
+    paddingHorizontal: 0,
+    fontFamily: fonts.semibold,
+    fontSize: 14,
+    color: colors.text,
+  },
+  priceDash: {
+    width: 10,
+    height: 2,
+    backgroundColor: colors.borderWarm,
   },
   footer: {
     flexDirection: 'row',
     gap: 10,
     paddingHorizontal: 18,
     paddingTop: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderSubtle,
     backgroundColor: colors.white,
   },
   resetButton: {
     flex: 1,
-    minHeight: 52,
+    minHeight: control.button,
     borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#F1F5F9',
-  },
-  resetLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 15,
-    color: colors.text,
+    borderWidth: 1,
+    borderColor: colors.borderWarm,
+    backgroundColor: colors.cream,
   },
   showButton: {
-    flex: 1.35,
-    minHeight: 52,
+    flex: 1.6,
+    minHeight: control.button,
     borderRadius: radii.md,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.primary,
+    backgroundColor: colors.ink,
     paddingHorizontal: 10,
   },
   showDisabled: {
-    opacity: 0.45,
+    backgroundColor: colors.border,
   },
-  showLabel: {
+  buttonLabel: {
     fontFamily: fonts.bold,
     fontSize: 15,
+    lineHeight: 20,
     color: colors.text,
     textAlign: 'center',
   },
-  pressed: {
-    opacity: 0.82,
+  showLabel: {
+    color: colors.primary,
   },
 });

@@ -40,7 +40,13 @@ export function CategoryGrid({ categories: liveCategories, categoryTree }: Categ
           </View>
           {categoryTree.map((parent) => (
             <View key={parent.id} style={styles.group}>
-              <SectionHeader title={parent.name} />
+              <SectionHeader
+                title={parent.name}
+                nested
+                onViewAll={() =>
+                  router.push({ pathname: '/shop', params: { category: parent.id, parent: parent.name } })
+                }
+              />
               <View style={[styles.grid, compact && styles.gridCompact]}>
                 {parent.children.map((child) => (
                   <View key={child.id} style={[styles.cell, { width: `${100 / columns}%` }]}>
@@ -156,22 +162,23 @@ export function CategoryGrid({ categories: liveCategories, categoryTree }: Categ
 const styles = StyleSheet.create({
   groups: {
     gap: 18,
-    paddingHorizontal: 12,
-    paddingTop: 8,
+    paddingHorizontal: homeLayout.gutter,
+    paddingTop: 28,
   },
   group: {
-    gap: 8,
+    gap: 6,
   },
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    paddingTop: 8,
+    marginHorizontal: -5,
+    paddingTop: 4,
   },
   gridCompact: {
     paddingTop: 4,
   },
   cell: {
-    padding: 4,
+    padding: 5,
   },
   more: {
     backgroundColor: '#F3F5F7',

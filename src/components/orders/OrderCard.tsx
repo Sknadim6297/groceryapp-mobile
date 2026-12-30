@@ -4,8 +4,11 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { CatalogImage } from '@/components/home/CatalogImage';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { colors, fonts } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions } from '@/context/CatalogContext';
 import type { CustomerOrder, OrderStatus } from '@/types/order';
+import { useAuthSession } from '@/context/AuthSessionContext';
+import { canEnterTemporaryUi } from '@/services/temporaryUiLogin';
+import { complaintNewHref } from '@/navigation/accountRoutes';
 import { formatRupee } from '@/utils/cartBill';
 import { isActiveOrder, orderStatusIcon } from '@/utils/orderListing';
 
@@ -22,7 +25,9 @@ type OrderCardProps = {
  * Blinkit-style My Orders row: status rail (left) + amount / thumbs / actions (right).
  */
 export function OrderCard({ order }: OrderCardProps) {
-  const { findProduct } = useCatalog();
+  const { findProduct } = useCatalogActions();
+  const { session } = useAuthSession();
+  const signedIn = canEnterTemporaryUi(session);
   const active = isActiveOrder(order);
   const cancelled = order.status === 'cancelled';
   const delivered = order.status === 'delivered';
@@ -81,7 +86,7 @@ export function OrderCard({ order }: OrderCardProps) {
                 return (
                   <View key={`${item.id}-${index}`} style={styles.thumb}>
                     {product ? (
-                      <CatalogImage source={product.image} style={styles.thumbImage} contentFit="cover" />
+                      <CatalogImage source={product.image} style={styles.thumbImage} contentFit="contain" framed inset={3} />
                     ) : (
                       <Text style={styles.thumbFallback}>{item.name.slice(0, 1).toUpperCase()}</Text>
                     )}
@@ -115,6 +120,16 @@ export function OrderCard({ order }: OrderCardProps) {
               testID={`order-reorder-${order.id}`}>
               <Text style={styles.actionLabel}>Reorder</Text>
             </Pressable>
+            {signedIn ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Get help with this order"
+                onPress={() => router.push(complaintNewHref({ orderId: order.id }))}
+                style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}
+                testID={`order-help-${order.id}`}>
+                <Text style={styles.actionLabel}>Help</Text>
+              </Pressable>
+            ) : null}
             {delivered ? (
               <Pressable
                 accessibilityRole="button"

@@ -29,9 +29,11 @@ export function ProductReviewsPanel({
 }: ProductReviewsPanelProps) {
   const visible = compact ? reviews.slice(0, 3) : reviews;
   const maxBar = Math.max(1, ...summary.distribution);
+  const empty = summary.total === 0;
 
   return (
     <View style={styles.wrap}>
+      {empty ? null : (
       <View style={styles.summaryRow}>
         <View style={styles.averageBlock}>
           <Text style={styles.average}>{summary.average.toFixed(1)}</Text>
@@ -53,11 +55,15 @@ export function ProductReviewsPanel({
           })}
         </View>
       </View>
+      )}
 
       {summary.includesPreview ? (
         <Text style={styles.previewNote}>Includes preview sample reviews — not live store ratings.</Text>
-      ) : null}
+      ) : (
+        <Text style={styles.previewNote}>Reviews you write here are saved on this device only.</Text>
+      )}
 
+      {summary.total > 1 ? (
       <View style={styles.sortRow}>
         {(['helpful', 'newest'] as const).map((option) => {
           const active = sort === option;
@@ -75,9 +81,10 @@ export function ProductReviewsPanel({
           );
         })}
       </View>
+      ) : null}
 
       {visible.length === 0 ? (
-        <Text style={styles.empty}>No reviews yet. Be the first to share your experience.</Text>
+        <Text style={styles.empty}>No reviews yet.</Text>
       ) : (
         visible.map((review, index) => (
           <ReviewRow
@@ -95,7 +102,7 @@ export function ProductReviewsPanel({
         accessibilityLabel="Write a review"
         onPress={onWriteReview}
         style={({ pressed }) => [styles.writeButton, pressed && styles.pressed]}>
-        <Text style={styles.writeLabel}>Write a Review</Text>
+        <Text style={styles.writeLabel}>Write a review</Text>
       </Pressable>
     </View>
   );
@@ -362,17 +369,18 @@ const styles = StyleSheet.create({
     backgroundColor: colors.softBackground,
   },
   writeButton: {
-    marginTop: 4,
-    minHeight: 48,
+    minHeight: 44,
     borderRadius: radii.sm,
-    backgroundColor: colors.primary,
+    borderWidth: 1,
+    borderColor: colors.primaryDark,
+    backgroundColor: colors.cream,
     alignItems: 'center',
     justifyContent: 'center',
   },
   writeLabel: {
     fontFamily: fonts.bold,
-    fontSize: 15,
-    color: colors.text,
+    fontSize: 14,
+    color: colors.primaryInk,
   },
   pressed: {
     opacity: 0.85,

@@ -91,9 +91,9 @@ export function BrandCarousel({ brands }: BrandCarouselProps) {
 
 const styles = StyleSheet.create({
   section: {
-    marginTop: 18,
+    marginTop: 24,
     marginBottom: 2,
-    gap: 10,
+    gap: 14,
   },
   headerWrap: {
     paddingHorizontal: homeLayout.gutter,

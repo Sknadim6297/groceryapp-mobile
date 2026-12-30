@@ -66,7 +66,15 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     const revision = sessionRevision.current;
     async function restore() {
-      if (Platform.OS !== 'web') {
+      if (Platform.OS === 'web') {
+        try {
+          await activateDeviceTemporaryLoginStore();
+          sessionStorageReady.current = true;
+          await activateDeviceSessionStore();
+        } catch {
+          sessionStorageReady.current = true;
+        }
+      } else {
         await activateDeviceTemporaryLoginStore();
         sessionStorageReady.current = true;
         await activateDeviceSessionStore();

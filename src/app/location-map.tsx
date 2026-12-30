@@ -1,48 +1,58 @@
 import { router } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Animated,
-  Keyboard,
-  Linking,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { AppState, BackHandler, Keyboard, Linking, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { DeliveryDetailsSheet } from '@/components/location/DeliveryDetailsSheet';
 import { DeliveryMap } from '@/components/location/DeliveryMap';
-import { LocationFlowHeader } from '@/components/location/LocationFlowHeader';
+import { LocationPickerHeader, type PickerInputHandle } from '@/components/location/LocationPickerHeader';
+import {
+  CenterPin,
+  CurrentLocationButton,
+  ManualAddressButton,
+} from '@/components/location/LocationPickerMapControls';
+import { LocationPickerPanel, type PanelNotice } from '@/components/location/LocationPickerPanel';
+import { LocationPickerResults, type PickerSearchState } from '@/components/location/LocationPickerResults';
 import type { DeliveryMapHandle, MapRegion } from '@/components/location/mapRegion';
-import { picker } from '@/components/location/pickerTheme';
-import { AppIcon } from '@/components/ui/AppIcon';
+import { MapUnavailable } from '@/components/location/MapStatus';
 import { useToast } from '@/components/ui/AppToast';
-import { colors, fonts, homeLayout, radii } from '@/constants/theme';
+import { colors, homeLayout } from '@/constants/theme';
 import { useDeliveryLocation } from '@/context/DeliveryLocationContext';
 import { formatDeliveryAddress } from '@/data/referenceLocations';
 import { useConfirmDeliveryLocation } from '@/hooks/useConfirmDeliveryLocation';
-import { locationRoutes } from '@/navigation/locationRoutes';
+import { useNetworkConnectivity } from '@/hooks/useNetworkConnectivity';
+import { changePickedLocationHref, locationRoutes } from '@/navigation/locationRoutes';
+import { navigateBackOrReplace } from '@/navigation/safeBack';
 import {
   readCurrentLocation,
   reverseGeocodeCoords,
   searchDeliveryLocationsDetailed,
+  type ApproximateReason,
+  type ReverseGeocodeOutcome,
 } from '@/services/location/locationService';
 import type { DeliveryLocation, LocationSearchResult } from '@/types/location';
 import { asManualMapPin } from '@/utils/addressSelectionRules';
+import { contentColumnWidth } from '@/utils/contentWidth';
 import {
   addressTrustOf,
   applyDeliveryDetails,
+  assessGpsAccuracy,
   deliveryDetailsOf,
   hasDeliveryDetails,
   normalizeDeliveryDetails,
   type DeliveryDetails,
 } from '@/utils/deliveryDetails';
+import {
+  addressLookupNotice,
+  approximateFixNotice,
+  gpsIssueNotice,
+  hasNoReadableAddress,
+  localityTitle,
+  type GpsIssue,
+} from '@/utils/locationPickerCopy';
 import { isValidMapCoordinate, regionsNearlyEqual } from '@/utils/mapCameraGuards';
 import { decideRegionChange, shouldApplyGpsResult } from '@/utils/mapPinDecision';
+import { createPinAddressLookup, type PinCoords, type PinLookupHandlers } from '@/utils/pinAddressLookup';
 
 /**
  * Camera-only starting view (store area) when nothing is selected yet. It is NEVER turned into a
@@ -58,66 +68,126 @@ const DEFAULT_REGION: MapRegion = {
 const REVERSE_DEBOUNCE_MS = 450;
 const PROGRAMMATIC_LOCK_MS = 700;
 const SEARCH_DEBOUNCE_MS = 350;
-const PIN_HEIGHT = 58;
-const SEARCH_HEIGHT = 44;
+/** Safety net in case a drag ends without the map reporting that it settled. */
+const DRAG_STALL_MS = 8000;
 
-type GpsIssue = 'denied' | 'services-off' | 'timeout' | 'unavailable' | 'coarse';
+const IS_WEB = Platform.OS === 'web';
 
-const GPS_ISSUE_COPY: Record<GpsIssue, string> = {
-  coarse:
-    'Precise location is off, so Android only gave an approximate area (can be 1–3 km away). Turn on "Use precise location" or search for your address.',
-  denied: 'Location permission is off. Allow location for Mayapur Bazaar or search for your address.',
-  'services-off': 'GPS is turned off. Turn on location services or search for your address.',
-  timeout: 'Could not get a GPS fix in time. Move outdoors and retry, or search for your address.',
-  unavailable: 'Could not read your location. Retry or search for your address.',
-};
+/** `retryOf` keeps a GPS or search pick's origin when only its address is being reloaded. */
+type LookupTarget = PinCoords & { retryOf?: DeliveryLocation };
+
+type SearchOutcome = { query: string; attempt: number; results: LocationSearchResult[]; failed: boolean };
+const EMPTY_SEARCH: SearchOutcome = { query: '', attempt: 0, results: [], failed: false };
+
+function coordsOf(location: DeliveryLocation | null | undefined): PinCoords | null {
+  return location && isValidMapCoordinate(location.latitude, location.longitude)
+    ? { latitude: location.latitude!, longitude: location.longitude! }
+    : null;
+}
 
 function buildInitialRegion(selection: DeliveryLocation | null): MapRegion {
-  if (isValidMapCoordinate(selection?.latitude, selection?.longitude)) {
-    return {
-      latitude: selection!.latitude!,
-      longitude: selection!.longitude!,
-      latitudeDelta: 0.012,
-      longitudeDelta: 0.012,
-    };
+  const coords = coordsOf(selection);
+  return coords ? { ...coords, latitudeDelta: 0.012, longitudeDelta: 0.012 } : DEFAULT_REGION;
+}
+
+/** A fresh pin for these coordinates only. Nothing is carried over from an earlier address. */
+function coordinateOnlyPin(coords: PinCoords): DeliveryLocation {
+  const latitude = coords.latitude.toFixed(5);
+  const longitude = coords.longitude.toFixed(5);
+  return asManualMapPin(
+    {
+      id: `map-${latitude}-${longitude}`,
+      label: 'Pinned location',
+      addressLine1: `${latitude}, ${longitude}`,
+      source: 'map',
+    },
+    coords,
+  );
+}
+
+function withReloadedAddress(base: DeliveryLocation, found: DeliveryLocation): DeliveryLocation {
+  return {
+    ...base,
+    label: base.source === 'gps' ? base.label : found.label,
+    addressLine1: found.addressLine1,
+    streetName: undefined,
+    locality: found.locality,
+    city: found.city,
+    state: found.state,
+    postalCode: found.postalCode,
+    country: found.country,
+  };
+}
+
+function initialApproximateReason(selection: DeliveryLocation | null): ApproximateReason | null {
+  if (selection?.source !== 'gps' || selection.addressConfirmed) {
+    return null;
   }
-  return DEFAULT_REGION;
+  if (selection.fixKind === 'last-known') {
+    return 'cached';
+  }
+  return selection.fixKind === 'network-or-coarse' ? 'network-accuracy' : null;
+}
+
+function buildLookupHandlers(
+  apply: (location: DeliveryLocation, coords: PinCoords) => void,
+  onBusyChange: (busy: boolean) => void,
+): PinLookupHandlers<LookupTarget, ReverseGeocodeOutcome> {
+  const settle = (target: LookupTarget, found: DeliveryLocation | null) => {
+    const coords = { latitude: target.latitude, longitude: target.longitude };
+    const usable = found && !hasNoReadableAddress(found) ? found : null;
+    if (target.retryOf) {
+      apply(usable ? withReloadedAddress(target.retryOf, usable) : target.retryOf, coords);
+      return;
+    }
+    // Keep the customer's pin coordinates even when reverse geocode fails.
+    apply(usable ? { ...usable, source: 'map' } : coordinateOnlyPin(coords), coords);
+  };
+  return {
+    lookup: (target) =>
+      reverseGeocodeCoords(target.latitude, target.longitude, target.retryOf?.source ?? 'map'),
+    onResolved: (target, outcome) => settle(target, outcome.status === 'ready' ? outcome.location : null),
+    onFailed: (target) => settle(target, null),
+    onBusyChange,
+  };
 }
 
 export default function LocationMapScreen() {
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const compact = contentColumnWidth(width) < 360;
+  const gutter = compact ? 12 : homeLayout.gutter;
+  const { showOfflineBanner: offline } = useNetworkConnectivity();
   const { showToast } = useToast();
   const { selection, setSelection, addressBookPick } = useDeliveryLocation();
   const { confirmLocation, isBusy } = useConfirmDeliveryLocation();
   const mapRef = useRef<DeliveryMapHandle | null>(null);
-  const reverseRequestId = useRef(0);
-  const reverseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchRef = useRef<PickerInputHandle | null>(null);
   const mounted = useRef(true);
   const programmaticUntil = useRef(0);
-  const lastResolvedCoords = useRef<{ latitude: number; longitude: number } | null>(
-    isValidMapCoordinate(selection?.latitude, selection?.longitude)
-      ? { latitude: selection!.latitude!, longitude: selection!.longitude! }
-      : null,
-  );
+  const lastResolvedCoords = useRef<PinCoords | null>(coordsOf(selection));
   const gpsInFlight = useRef(false);
   const autoLocateRan = useRef(false);
-  /** Counts customer pin moves so a slow automatic GPS fix cannot overwrite them. */
+  /** Counts customer pin moves and picks so a slow GPS fix cannot overwrite them. */
   const manualMoves = useRef(0);
+  const searchPicks = useRef(0);
+  const awaitingSettings = useRef(false);
+  const dragTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // initialRegion is captured once — never fed back from onRegionChangeComplete.
   const [initialRegion] = useState<MapRegion>(() => buildInitialRegion(selection));
   const [preview, setPreview] = useState<DeliveryLocation | null>(selection);
-  const [, setDeviceOrigin] = useState<DeliveryLocation | null>(
-    selection?.source === 'gps' ? selection : null,
-  );
   const [resolving, setResolving] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [fetchingGps, setFetchingGps] = useState(false);
   const [gpsIssue, setGpsIssue] = useState<GpsIssue | null>(null);
-  const [geocodeError, setGeocodeError] = useState<string | null>(null);
+  const [approxReason, setApproxReason] = useState<ApproximateReason | null>(() =>
+    initialApproximateReason(selection),
+  );
   const [confirming, setConfirming] = useState(false);
-  const [pendingRetry, setPendingRetry] = useState<MapRegion | null>(null);
   const [userLocationEnabled, setUserLocationEnabled] = useState(false);
   const [mapAvailable, setMapAvailable] = useState(false);
+  const [mapLoading, setMapLoading] = useState(false);
 
   // Customer-typed details survive pin moves; they are never derived from GPS or geocoding.
   const [details, setDetails] = useState<DeliveryDetails>(() => deliveryDetailsOf(selection));
@@ -125,23 +195,240 @@ export default function LocationMapScreen() {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [detailsNonce, setDetailsNonce] = useState(0);
 
-  // Inline on-device search. Google Places autocomplete stays off until the backend proxy exists.
+  // Inline search through the existing geocoding service.
   const [searchText, setSearchText] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
-  const [searchOutcome, setSearchOutcome] = useState<{
-    query: string;
-    results: LocationSearchResult[];
-    failed: boolean;
-  }>({ query: '', results: [], failed: false });
+  const [searchDismissed, setSearchDismissed] = useState(false);
+  const [searchAttempt, setSearchAttempt] = useState(0);
+  const [searchOutcome, setSearchOutcome] = useState<SearchOutcome>(EMPTY_SEARCH);
   const trimmedSearch = searchText.trim();
   const activeSearch = trimmedSearch.length >= 2 ? trimmedSearch : '';
-  const searchLoading = activeSearch !== '' && searchOutcome.query !== activeSearch;
+  // Results stay open after the keyboard closes, so scrolling or tapping them keeps working.
+  const searchOpen = trimmedSearch.length > 0 && !searchDismissed;
+  const searchState: PickerSearchState = !activeSearch
+    ? 'short'
+    : searchOutcome.query !== activeSearch || searchOutcome.attempt !== searchAttempt
+      ? 'loading'
+      : searchOutcome.failed
+        ? 'failed'
+        : searchOutcome.results.length === 0
+          ? // Geocoders often answer with an empty list when there is no connection.
+            offline
+            ? 'failed'
+            : 'empty'
+          : 'results';
 
-  // Center pin lifts while the map is dragged.
-  const [pinLift] = useState(() => new Animated.Value(0));
+  const applyResolved = useCallback(
+    (location: DeliveryLocation, coords: PinCoords) => {
+      if (!mounted.current) {
+        return;
+      }
+      lastResolvedCoords.current = coords;
+      // Reverse geocode must never rewrite the pin coordinates. Map drags drop GPS accuracy metadata.
+      const pinned: DeliveryLocation =
+        location.source === 'map'
+          ? asManualMapPin(location, coords)
+          : { ...location, latitude: coords.latitude, longitude: coords.longitude };
+      setPreview(pinned);
+      setSelection(pinned);
+    },
+    [setSelection],
+  );
 
-  const trust = addressTrustOf(preview);
-  const searchOpen = searchFocused && trimmedSearch.length > 0;
+  const [lookup] = useState(() => createPinAddressLookup(buildLookupHandlers(() => {}, setResolving)));
+
+  useEffect(() => {
+    lookup.setHandlers(buildLookupHandlers(applyResolved, setResolving));
+  }, [applyResolved, lookup]);
+
+  const endDrag = useCallback(() => {
+    if (dragTimer.current) {
+      clearTimeout(dragTimer.current);
+      dragTimer.current = null;
+    }
+    setDragging(false);
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      lookup.dispose();
+      if (dragTimer.current) {
+        clearTimeout(dragTimer.current);
+      }
+    };
+  }, [lookup]);
+
+  useEffect(() => {
+    if (!activeSearch) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      const bias = lastResolvedCoords.current ?? undefined;
+      searchDeliveryLocationsDetailed(activeSearch, bias)
+        .then((outcome) => {
+          if (!cancelled) {
+            setSearchOutcome({
+              query: activeSearch,
+              attempt: searchAttempt,
+              results: outcome.results,
+              failed: outcome.failed,
+            });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setSearchOutcome({ query: activeSearch, attempt: searchAttempt, results: [], failed: true });
+          }
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeSearch, searchAttempt]);
+
+  function moveCamera(region: MapRegion) {
+    programmaticUntil.current = Date.now() + PROGRAMMATIC_LOCK_MS;
+    mapRef.current?.animateToRegion(region, 420);
+  }
+
+  function centerMapOnce(coords: PinCoords) {
+    moveCamera({ ...coords, latitudeDelta: 0.006, longitudeDelta: 0.006 });
+  }
+
+  const onDragStart = useCallback(() => {
+    Keyboard.dismiss();
+    setDragging(true);
+    // An answer for the previous spot must not land while the customer is moving away from it.
+    lookup.hold();
+    if (dragTimer.current) {
+      clearTimeout(dragTimer.current);
+    }
+    dragTimer.current = setTimeout(() => {
+      endDrag();
+      lookup.resume(0);
+    }, DRAG_STALL_MS);
+  }, [endDrag, lookup]);
+
+  const onRegionChangeComplete = useCallback(
+    (next: MapRegion, isGesture: boolean | undefined) => {
+      endDrag();
+      const decision = decideRegionChange({
+        center: next,
+        isGesture,
+        now: Date.now(),
+        programmaticUntil: programmaticUntil.current,
+        lastResolved: lastResolvedCoords.current,
+      });
+      if (decision.action === 'ignore') {
+        if (decision.reason === 'unchanged') {
+          // Back on the spot already shown: drop any lookup for somewhere else.
+          const pending = lookup.pending();
+          if (pending?.retryOf) {
+            lookup.resume(0);
+          } else {
+            lookup.cancel();
+          }
+        } else {
+          lookup.resume(REVERSE_DEBOUNCE_MS);
+        }
+        return;
+      }
+      manualMoves.current += 1;
+      setGpsIssue(null);
+      setApproxReason(null);
+      const pending = lookup.pending();
+      if (pending && !pending.retryOf && regionsNearlyEqual(pending, next)) {
+        lookup.resume(REVERSE_DEBOUNCE_MS);
+        return;
+      }
+      lookup.schedule({ latitude: next.latitude, longitude: next.longitude }, REVERSE_DEBOUNCE_MS);
+    },
+    [endDrag, lookup],
+  );
+
+  const onAvailabilityChange = useCallback(
+    (available: boolean) => {
+      setMapAvailable(available);
+      if (!available) {
+        endDrag();
+        lookup.resume(0);
+      }
+    },
+    [endDrag, lookup],
+  );
+
+  async function goToCurrentLocation(trigger: 'auto' | 'user' = 'user') {
+    if (isBusy() || confirming || gpsInFlight.current) {
+      return;
+    }
+    gpsInFlight.current = true;
+    const movesAtStart = manualMoves.current;
+    const picksAtStart = searchPicks.current;
+    setFetchingGps(true);
+    setGpsIssue(null);
+    try {
+      const outcome = await readCurrentLocation({ isCancelled: () => !mounted.current });
+      if (!mounted.current) {
+        return;
+      }
+      // A place picked from search while waiting is the newer choice.
+      if (searchPicks.current !== picksAtStart) {
+        return;
+      }
+
+      if (outcome.status !== 'ready' && outcome.status !== 'approximate-permission') {
+        // No fallback position: the pin stays where it is (or unset) and the customer is told why.
+        setGpsIssue(outcome.status);
+        return;
+      }
+      const coords = coordsOf(outcome.location);
+      if (!coords) {
+        setGpsIssue('unavailable');
+        return;
+      }
+      setUserLocationEnabled(true);
+
+      if (outcome.status === 'approximate-permission' && outcome.reason === 'coarse-permission') {
+        // Android deliberately offsets Approximate locations by up to ~3 km: never pin that as the
+        // delivery address. Show the area so the customer can drag to their door.
+        setGpsIssue('coarse');
+        if (!lastResolvedCoords.current && !lookup.pending()) {
+          moveCamera({ ...coords, latitudeDelta: 0.03, longitudeDelta: 0.03 });
+        }
+        return;
+      }
+
+      if (!shouldApplyGpsResult({ trigger, manualMovesAtStart: movesAtStart, manualMovesNow: manualMoves.current })) {
+        // The customer moved the pin while the automatic fix was in flight — keep their choice.
+        return;
+      }
+
+      // A newer GPS pick supersedes any pending map-drag reverse geocode.
+      lookup.cancel();
+      endDrag();
+      setApproxReason(outcome.status === 'approximate-permission' ? outcome.reason : null);
+      applyResolved(outcome.location, coords);
+      // Single camera move to the exact fix. Do not also set controlled region state.
+      centerMapOnce(coords);
+    } catch {
+      if (mounted.current) {
+        setGpsIssue('unavailable');
+      }
+    } finally {
+      gpsInFlight.current = false;
+      if (mounted.current) {
+        setFetchingGps(false);
+      }
+    }
+  }
+
+  const locate = useEffectEvent((trigger: 'auto' | 'user') => {
+    void goToCurrentLocation(trigger);
+  });
 
   // Warm permission once so the user-location layer only shows after the customer allowed it.
   useEffect(() => {
@@ -156,9 +443,9 @@ export default function LocationMapScreen() {
         }
         setUserLocationEnabled(true);
         // One automatic fix, only when permission was already granted and nothing is pinned yet.
-        if (!autoLocateRan.current && !lastResolvedCoords.current) {
+        if (!autoLocateRan.current && !lastResolvedCoords.current && manualMoves.current === 0) {
           autoLocateRan.current = true;
-          void goToCurrentLocation('auto');
+          locate('auto');
         }
       } catch {
         // Permission probe failed — keep showsUserLocation off.
@@ -167,313 +454,97 @@ export default function LocationMapScreen() {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Finish the customer's request when they come back from system settings.
   useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      if (reverseTimer.current) {
-        clearTimeout(reverseTimer.current);
-      }
-      reverseRequestId.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!activeSearch) {
+    if (IS_WEB) {
       return;
     }
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      const bias = lastResolvedCoords.current ?? undefined;
-      searchDeliveryLocationsDetailed(activeSearch, bias)
-        .then((outcome) => {
-          if (!cancelled) {
-            setSearchOutcome({ query: activeSearch, results: outcome.results, failed: outcome.failed });
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setSearchOutcome({ query: activeSearch, results: [], failed: true });
-          }
-        });
-    }, SEARCH_DEBOUNCE_MS);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [activeSearch]);
-
-  const applyResolved = useCallback(
-    (location: DeliveryLocation, coords: { latitude: number; longitude: number }) => {
-      if (!mounted.current) {
-        return;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && awaitingSettings.current) {
+        awaitingSettings.current = false;
+        locate('user');
       }
-      lastResolvedCoords.current = coords;
-      // Reverse geocode must never rewrite the pin coordinates. Map drags drop GPS accuracy metadata.
-      const pinned: DeliveryLocation =
-        location.source === 'map'
-          ? asManualMapPin(location, coords)
-          : {
-              ...location,
-              latitude: coords.latitude,
-              longitude: coords.longitude,
-            };
-      setPreview(pinned);
-      setSelection(pinned);
-      setGeocodeError(null);
-      setPendingRetry(null);
-    },
-    [setSelection],
-  );
-
-  const applyCoordinateOnlyPin = useCallback(
-    (next: MapRegion) => {
-      if (!mounted.current || !isValidMapCoordinate(next.latitude, next.longitude)) {
-        return;
-      }
-      lastResolvedCoords.current = { latitude: next.latitude, longitude: next.longitude };
-      setPreview((current) => {
-        const base: DeliveryLocation = current ?? {
-          id: `map-${Date.now()}`,
-          label: 'Pinned location',
-          addressLine1: `${next.latitude.toFixed(5)}, ${next.longitude.toFixed(5)}`,
-          source: 'map',
-        };
-        const pinned = asManualMapPin(
-          {
-            ...base,
-            addressLine1:
-              base.addressLine1?.trim().length > 0
-                ? base.addressLine1
-                : `${next.latitude.toFixed(5)}, ${next.longitude.toFixed(5)}`,
-          },
-          { latitude: next.latitude, longitude: next.longitude },
-        );
-        setSelection(pinned);
-        return pinned;
-      });
-    },
-    [setSelection],
-  );
-
-  const runReverseGeocode = useCallback(
-    async (next: MapRegion, source: DeliveryLocation['source']) => {
-      if (!isValidMapCoordinate(next.latitude, next.longitude)) {
-        return;
-      }
-      if (lastResolvedCoords.current && regionsNearlyEqual(lastResolvedCoords.current, next)) {
-        return;
-      }
-
-      const requestId = ++reverseRequestId.current;
-      if (mounted.current) {
-        setResolving(true);
-        setGeocodeError(null);
-      }
-
-      try {
-        const outcome = await reverseGeocodeCoords(next.latitude, next.longitude, source);
-        if (!mounted.current || requestId !== reverseRequestId.current) {
-          return;
-        }
-        if (outcome.status !== 'ready') {
-          // Keep the customer's pin coordinates even when reverse geocode fails.
-          applyCoordinateOnlyPin(next);
-          setGeocodeError('Address could not be found for this pin. Retry, or confirm with the pin location.');
-          setPendingRetry(next);
-          return;
-        }
-        applyResolved(outcome.location, { latitude: next.latitude, longitude: next.longitude });
-      } catch {
-        if (!mounted.current || requestId !== reverseRequestId.current) {
-          return;
-        }
-        applyCoordinateOnlyPin(next);
-        setGeocodeError('Address lookup failed. Check your connection and retry.');
-        setPendingRetry(next);
-      } finally {
-        if (mounted.current && requestId === reverseRequestId.current) {
-          setResolving(false);
-        }
-      }
-    },
-    [applyCoordinateOnlyPin, applyResolved],
-  );
-
-  const scheduleReverseGeocode = useCallback(
-    (next: MapRegion, source: DeliveryLocation['source'], debounceMs = REVERSE_DEBOUNCE_MS) => {
-      if (reverseTimer.current) {
-        clearTimeout(reverseTimer.current);
-      }
-      reverseTimer.current = setTimeout(() => {
-        void runReverseGeocode(next, source);
-      }, debounceMs);
-    },
-    [runReverseGeocode],
-  );
-
-  const centerMapOnce = useCallback((coords: { latitude: number; longitude: number }) => {
-    const nextRegion: MapRegion = {
-      latitude: coords.latitude,
-      longitude: coords.longitude,
-      latitudeDelta: 0.006,
-      longitudeDelta: 0.006,
-    };
-    programmaticUntil.current = Date.now() + PROGRAMMATIC_LOCK_MS;
-    mapRef.current?.animateToRegion(nextRegion, 420);
-    return nextRegion;
+    });
+    return () => subscription.remove();
   }, []);
 
-  const dropPin = useCallback(() => {
-    Animated.spring(pinLift, { toValue: 0, useNativeDriver: true, friction: 6, tension: 140 }).start();
-  }, [pinLift]);
-
-  const liftPin = useCallback(() => {
-    Animated.spring(pinLift, { toValue: -14, useNativeDriver: true, friction: 7, tension: 160 }).start();
-  }, [pinLift]);
-
-  const onRegionChangeComplete = useCallback(
-    (next: MapRegion, isGesture: boolean | undefined) => {
-      dropPin();
-      const decision = decideRegionChange({
-        center: next,
-        isGesture,
-        now: Date.now(),
-        programmaticUntil: programmaticUntil.current,
-        lastResolved: lastResolvedCoords.current,
-      });
-      if (decision.action !== 'resolve-manual') {
-        return;
-      }
-      manualMoves.current += 1;
-      scheduleReverseGeocode(next, 'map');
-    },
-    [dropPin, scheduleReverseGeocode],
-  );
-
-  async function goToCurrentLocation(trigger: 'auto' | 'user' = 'user') {
-    if (isBusy() || confirming || gpsInFlight.current || fetchingGps) {
-      return;
-    }
-    gpsInFlight.current = true;
-    const movesAtStart = manualMoves.current;
-    setFetchingGps(true);
-    setGpsIssue(null);
-    setGeocodeError(null);
-    try {
-      const outcome = await readCurrentLocation({ isCancelled: () => !mounted.current });
-      if (!mounted.current) {
-        return;
-      }
-      const hasFix =
-        (outcome.status === 'ready' || outcome.status === 'approximate-permission') &&
-        isValidMapCoordinate(outcome.location.latitude, outcome.location.longitude);
-
-      if (!hasFix) {
-        // No fallback position: the pin stays where it is (or unset) and the customer is told why.
-        const issue: GpsIssue =
-          outcome.status === 'denied' ||
-          outcome.status === 'services-off' ||
-          outcome.status === 'timeout'
-            ? outcome.status
-            : 'unavailable';
-        setGpsIssue(issue);
-        return;
-      }
-
-      const coords = {
-        latitude: outcome.location.latitude!,
-        longitude: outcome.location.longitude!,
-      };
-      setUserLocationEnabled(true);
-
-      if (outcome.status === 'approximate-permission' && outcome.reason === 'coarse-permission') {
-        // Android deliberately offsets Approximate locations by up to ~3 km: never pin that as the
-        // delivery address. Show the area so the customer can drag to their door.
-        setGpsIssue('coarse');
-        if (!lastResolvedCoords.current) {
-          programmaticUntil.current = Date.now() + PROGRAMMATIC_LOCK_MS;
-          mapRef.current?.animateToRegion(
-            { ...coords, latitudeDelta: 0.03, longitudeDelta: 0.03 },
-            420,
-          );
-        }
-        return;
-      }
-
-      if (!shouldApplyGpsResult({ trigger, manualMovesAtStart: movesAtStart, manualMovesNow: manualMoves.current })) {
-        // The customer moved the pin while the automatic fix was in flight — keep their choice.
-        setDeviceOrigin(outcome.location);
-        return;
-      }
-
-      if (outcome.status === 'approximate-permission') {
-        showToast(
-          'error',
-          mapAvailable
-            ? outcome.location.fixNote ?? 'Your phone gave an approximate position. Adjust the map pin before confirming.'
-            : 'Your phone gave an approximate position. Search for your address or enable precise location before confirming.',
-        );
-      }
-
-      setDeviceOrigin(outcome.location);
-      // A newer GPS pick supersedes any pending map-drag reverse geocode.
-      if (reverseTimer.current) {
-        clearTimeout(reverseTimer.current);
-      }
-      reverseRequestId.current += 1;
-      setResolving(false);
-      applyResolved(outcome.location, coords);
-      // Single camera move to the exact fix. Do not also set controlled region state.
-      centerMapOnce(coords);
-    } finally {
-      gpsInFlight.current = false;
-      if (mounted.current) {
-        setFetchingGps(false);
-      }
-    }
+  function openLocationSettings(issue: GpsIssue) {
+    awaitingSettings.current = true;
+    const open =
+      issue === 'services-off' && Platform.OS === 'android'
+        ? Linking.sendIntent('android.settings.LOCATION_SOURCE_SETTINGS').catch(() => Linking.openSettings())
+        : Linking.openSettings();
+    open.catch(() => {
+      awaitingSettings.current = false;
+      showToast('warning', 'Open your device settings to turn on location.');
+    });
   }
 
-  function selectSearchResult(result: LocationSearchResult) {
-    const location = result.location;
-    if (!isValidMapCoordinate(location.latitude, location.longitude)) {
-      showToast('error', 'That result has no map position. Try another.');
+  function closeSearch() {
+    searchRef.current?.blur();
+    Keyboard.dismiss();
+    setSearchFocused(false);
+    setSearchDismissed(true);
+  }
+
+  const onHardwareBack = useEffectEvent(() => {
+    closeSearch();
+    return true;
+  });
+
+  useEffect(() => {
+    if (IS_WEB || !searchOpen) {
       return;
     }
-    Keyboard.dismiss();
-    setSearchText('');
-    setSearchFocused(false);
-    if (reverseTimer.current) {
-      clearTimeout(reverseTimer.current);
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => onHardwareBack());
+    return () => subscription.remove();
+  }, [searchOpen]);
+
+  function selectSearchResult(result: LocationSearchResult) {
+    const coords = coordsOf(result.location);
+    if (!coords) {
+      showToast('error', 'We couldn’t place that result. Try another one.');
+      return;
     }
+    closeSearch();
+    setSearchText('');
+    setSearchOutcome(EMPTY_SEARCH);
+    manualMoves.current += 1;
+    searchPicks.current += 1;
     // A newer pick supersedes any in-flight reverse geocode.
-    reverseRequestId.current += 1;
-    setResolving(false);
+    lookup.cancel();
+    endDrag();
     setGpsIssue(null);
-    const coords = { latitude: location.latitude!, longitude: location.longitude! };
-    applyResolved(location, coords);
+    setApproxReason(null);
+    applyResolved(result.location, coords);
     centerMapOnce(coords);
   }
 
-  function openDetails() {
-    setDetailsNonce((value) => value + 1);
-    setDetailsOpen(true);
-  }
-
-  async function confirmWith(nextDetails: DeliveryDetails) {
-    if (!preview || confirming || isBusy()) {
+  function retryAddress() {
+    const coords = coordsOf(preview);
+    if (!preview || !coords) {
       return;
     }
-    if (!isValidMapCoordinate(preview.latitude, preview.longitude)) {
-      showToast(
-        'error',
-        mapAvailable
-          ? 'Select a point on the map first.'
-          : 'Choose a location using search or current location first.',
-      );
+    lookup.schedule({ ...coords, retryOf: preview }, 0);
+  }
+
+  function openManualEntry() {
+    closeSearch();
+    router.push(locationRoutes.manual);
+  }
+
+  const missingPinMessage = mapAvailable
+    ? 'Select a point on the map first.'
+    : 'Choose a location using search or current location first.';
+
+  async function confirmWith(nextDetails: DeliveryDetails) {
+    if (!preview || confirming || isBusy() || lookup.pending()) {
+      return;
+    }
+    if (!coordsOf(preview)) {
+      showToast('error', missingPinMessage);
       return;
     }
     setConfirming(true);
@@ -485,6 +556,8 @@ export default function LocationMapScreen() {
           ? { ...preview, addressConfirmed: true }
           : applyDeliveryDetails(preview, nextDetails, { confirmed: true });
       await confirmLocation(location);
+    } catch {
+      showToast('error', 'We couldn’t save this location. Please try again.');
     } finally {
       if (mounted.current) {
         setConfirming(false);
@@ -493,21 +566,17 @@ export default function LocationMapScreen() {
   }
 
   function onSetLocation() {
-    if (!preview || confirming || isBusy() || resolving) {
+    if (!preview || confirming || isBusy() || lookup.pending() || dragging) {
       return;
     }
-    if (!isValidMapCoordinate(preview.latitude, preview.longitude)) {
-      showToast(
-        'error',
-        mapAvailable
-          ? 'Select a point on the map first.'
-          : 'Choose a location using search or current location first.',
-      );
+    if (!coordsOf(preview)) {
+      showToast('error', missingPinMessage);
       return;
     }
     // Address-book add still needs house/building once; regular delivery pick sets the pin directly.
     if (addressBookPick && !detailsReviewed) {
-      openDetails();
+      setDetailsNonce((value) => value + 1);
+      setDetailsOpen(true);
       return;
     }
     void confirmWith(details);
@@ -522,211 +591,172 @@ export default function LocationMapScreen() {
   }
 
   function goBack() {
-    if (router.canGoBack()) {
-      router.back();
+    if (searchOpen) {
+      closeSearch();
       return;
     }
-    router.replace(locationRoutes.search);
+    navigateBackOrReplace(locationRoutes.search);
   }
 
-  const hasPin = isValidMapCoordinate(preview?.latitude, preview?.longitude);
-  const addressText = preview ? formatDeliveryAddress(preview) : '';
-  const placeTitle =
-    (preview?.locality?.trim() ||
-      preview?.label?.trim() ||
-      preview?.city?.trim() ||
-      (resolving ? 'Finding address…' : mapAvailable ? 'Move the pin' : 'Choose a location'));
-  const canSet = Boolean(preview) && hasPin && !confirming && !resolving;
+  function onChangeLocation() {
+    if (confirming) {
+      return;
+    }
+    router.dismissTo(changePickedLocationHref());
+  }
 
-  const issueMessage = gpsIssue ? GPS_ISSUE_COPY[gpsIssue] : geocodeError;
-  const issueAction: { label: string; run: () => void } | null = gpsIssue
-    ? gpsIssue === 'denied' || gpsIssue === 'services-off' || gpsIssue === 'coarse'
-      ? { label: 'Settings', run: () => void Linking.openSettings() }
-      : { label: 'Retry', run: () => void goToCurrentLocation() }
-    : pendingRetry && mapAvailable
-      ? { label: 'Retry', run: () => void runReverseGeocode(pendingRetry, 'map') }
+  const hasPin = coordsOf(preview) !== null;
+  const missingAddress = hasPin && hasNoReadableAddress(preview);
+  const addressText = preview ? formatDeliveryAddress(preview) : '';
+  const title = preview ? localityTitle(preview) : 'No location selected';
+  const address = missingAddress
+    ? `Location: ${preview!.addressLine1}`
+    : addressText ||
+      (mapAvailable ? 'Move the map or search to choose where we deliver.' : 'Search for your area or use your current location.');
+  const loadingLabel =
+    resolving || (dragging && mapAvailable)
+      ? 'Finding address…'
+      : fetchingGps && !hasPin
+        ? 'Finding your location…'
+        : null;
+  const canSet = hasPin && !confirming && !resolving && !dragging;
+
+  const accuracy = preview?.source === 'gps' ? assessGpsAccuracy(preview.accuracyMeters) : null;
+  const meta = !hasPin
+    ? preview
+      ? { text: 'Choose a point to continue', positive: false }
+      : null
+    : accuracy && !IS_WEB
+      ? { text: accuracy.label, positive: accuracy.level === 'good' }
       : null;
+
+  let notice: PanelNotice | null = null;
+  if (gpsIssue) {
+    const needsSettings = !IS_WEB && (gpsIssue === 'denied' || gpsIssue === 'services-off' || gpsIssue === 'coarse');
+    notice = {
+      ...gpsIssueNotice(gpsIssue, { web: IS_WEB, mapAvailable }),
+      id: gpsIssue,
+      icon: gpsIssue === 'denied' || gpsIssue === 'coarse' ? 'lock' : 'crosshair',
+      action: needsSettings
+        ? { label: 'Open settings', onPress: () => openLocationSettings(gpsIssue) }
+        : { label: 'Try again', onPress: () => void goToCurrentLocation() },
+      onDismiss: () => setGpsIssue(null),
+    };
+  } else if (missingAddress && !loadingLabel) {
+    notice = {
+      ...addressLookupNotice(offline),
+      id: offline ? 'offline' : 'address-error',
+      icon: 'info',
+      action: { label: 'Try again', onPress: retryAddress },
+    };
+  } else if (offline) {
+    notice = {
+      id: 'offline',
+      tone: 'warning',
+      icon: 'info',
+      title: 'You’re offline',
+      body: 'Addresses may not load until you reconnect.',
+    };
+  } else if (approxReason && hasPin && !loadingLabel) {
+    notice = {
+      ...approximateFixNotice(approxReason, mapAvailable),
+      id: 'approximate',
+      icon: 'info',
+      onDismiss: () => setApproxReason(null),
+    };
+  }
+
+  const locateButton = (floating: boolean) => (
+    <CurrentLocationButton
+      floating={floating}
+      busy={fetchingGps}
+      disabled={confirming}
+      onPress={() => void goToCurrentLocation()}
+    />
+  );
 
   return (
     <View style={styles.screen}>
-      <LocationFlowHeader
-        title="Select Delivery Location"
-        fallbackHref={locationRoutes.search}
-        onBack={goBack}
-        variant="brand"
-      />
+      <View style={styles.column}>
+        <LocationPickerHeader
+          gutter={gutter}
+          compact={compact}
+          onBack={goBack}
+          inputRef={searchRef}
+          query={searchText}
+          focused={searchFocused}
+          onChangeQuery={(next) => {
+            setSearchText(next);
+            setSearchDismissed(false);
+          }}
+          onFocusChange={(focused) => {
+            setSearchFocused(focused);
+            if (focused) {
+              setSearchDismissed(false);
+            }
+          }}
+          onClear={() => {
+            setSearchText('');
+            setSearchOutcome(EMPTY_SEARCH);
+            searchRef.current?.focus();
+          }}
+          onSubmit={() => Keyboard.dismiss()}
+          onDismiss={closeSearch}
+        />
 
-      <View style={styles.panel}>
-        <View style={styles.searchBar}>
-          <AppIcon name="search" color={colors.textSecondary} size={18} />
-          <TextInput
-            value={searchText}
-            onChangeText={setSearchText}
-            onFocus={() => setSearchFocused(true)}
-            onBlur={() => setSearchFocused(false)}
-            placeholder="Search for location"
-            placeholderTextColor={colors.textSecondary}
-            accessibilityLabel="Search for location"
-            autoCorrect={false}
-            returnKeyType="search"
-            style={styles.searchInput}
-          />
-          {searchText.length > 0 ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Clear search"
-              hitSlop={8}
-              onPress={() => setSearchText('')}>
-              <AppIcon name="close" color={colors.textSecondary} size={16} />
-            </Pressable>
-          ) : null}
-        </View>
-
-        {searchOpen ? (
-          <View style={styles.results} testID="location-search-results">
-            {trimmedSearch.length < 2 ? (
-              <Text style={styles.resultsMessage}>Type at least 2 letters to search.</Text>
-            ) : searchLoading ? (
-              <View style={styles.resultsRow}>
-                <ActivityIndicator color={picker.brandInk} />
-                <Text style={styles.resultsMessage}>Searching…</Text>
-              </View>
-            ) : searchOutcome.failed ? (
-              <Text accessibilityRole="alert" style={[styles.resultsMessage, styles.resultsError]}>
-                Search is unavailable. Try your current location below.
-              </Text>
-            ) : searchOutcome.results.length === 0 ? (
-              <Text style={styles.resultsMessage}>
-                {mapAvailable
-                  ? 'No places found. Try another area or adjust the map.'
-                  : 'No places found. Try another search or use your current location below.'}
-              </Text>
-            ) : (
-              <ScrollView keyboardShouldPersistTaps="handled" style={styles.resultsScroll}>
-                {searchOutcome.results.map((result) => (
-                  <Pressable
-                    key={result.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Use ${result.title}`}
-                    onPress={() => selectSearchResult(result)}
-                    style={({ pressed }) => [styles.resultItem, pressed && styles.pressed]}>
-                    <AppIcon name="mapPin" color={picker.brandInk} size={18} />
-                    <View style={styles.resultCopy}>
-                      <Text numberOfLines={1} style={styles.resultTitle}>
-                        {result.title}
-                      </Text>
-                      <Text numberOfLines={2} style={styles.resultSubtitle}>
-                        {result.subtitle}
-                      </Text>
-                    </View>
-                  </Pressable>
-                ))}
-              </ScrollView>
-            )}
-          </View>
-        ) : null}
-
-        <View style={styles.mapArea}>
-          <DeliveryMap
-            ref={mapRef}
-            initialRegion={initialRegion}
-            onRegionChangeComplete={onRegionChangeComplete}
-            onDragStart={liftPin}
-            showsUserLocation={userLocationEnabled}
-            onAvailabilityChange={setMapAvailable}
-          />
-
-          {mapAvailable ? (
-            <View pointerEvents="none" style={styles.pinLayer}>
-              <Animated.View style={[styles.pinGroup, { transform: [{ translateY: pinLift }] }]}>
-                <View style={styles.pinTip}>
-                  <Text style={styles.pinTipTitle}>Order will be delivered here</Text>
-                  <Text style={styles.pinTipSub}>Drag the map to adjust</Text>
-                </View>
-                <View style={styles.pinTipArrow} />
-                <View style={styles.pinHead} />
-                <View style={styles.pinStem} />
-              </Animated.View>
-              <View style={styles.pinShadow} />
-            </View>
-          ) : null}
-
-          {!searchOpen ? (
-            <View style={styles.locateWrap} pointerEvents="box-none">
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Go to current location"
-                disabled={fetchingGps}
-                onPress={() => {
-                  void goToCurrentLocation();
-                }}
-                style={({ pressed }) => [styles.locateBtn, pressed && styles.pressed]}
-                testID="go-to-current-location">
-                {fetchingGps ? (
-                  <ActivityIndicator color={picker.brandInk} />
-                ) : (
-                  <AppIcon name="crosshair" color={picker.brandInk} size={18} />
+        <View style={styles.body}>
+          <View
+            style={styles.body}
+            aria-hidden={searchOpen}
+            importantForAccessibility={searchOpen ? 'no-hide-descendants' : 'auto'}>
+            <View style={styles.mapArea} testID="location-map-area">
+              <DeliveryMap
+                ref={mapRef}
+                initialRegion={initialRegion}
+                onRegionChangeComplete={onRegionChangeComplete}
+                onDragStart={onDragStart}
+                showsUserLocation={userLocationEnabled}
+                onAvailabilityChange={onAvailabilityChange}
+                onLoadingChange={setMapLoading}
+                renderFallback={(fallback) => (
+                  <MapUnavailable {...fallback} offline={offline}>
+                    {locateButton(false)}
+                    <ManualAddressButton onPress={openManualEntry} />
+                  </MapUnavailable>
                 )}
-                <Text style={styles.locateLabel}>
-                  {fetchingGps ? 'Finding…' : 'Go to current location'}
-                </Text>
-              </Pressable>
+              />
+              {mapAvailable ? <CenterPin lifted={dragging} hasPin={hasPin || resolving} /> : null}
+              {mapAvailable || mapLoading ? locateButton(true) : null}
             </View>
-          ) : null}
-        </View>
 
-        <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 12) }]}>
-          <View style={styles.addressRow}>
-            <AppIcon name="mapPin" color={colors.ink} size={20} />
-            <View style={styles.addressCopy}>
-              <Text numberOfLines={1} style={styles.placeTitle}>
-                {placeTitle}
-              </Text>
-              <Text numberOfLines={2} style={styles.placeSub}>
-                {resolving && preview
-                  ? 'Updating address…'
-                  : addressText ||
-                    (mapAvailable
-                      ? 'Drag the map so the pin sits on your door'
-                      : 'Search for an address or use your current location')}
-              </Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Change location"
-              onPress={goBack}
-              style={({ pressed }) => [styles.changeBtn, pressed && styles.pressed]}>
-              <Text style={styles.changeLabel}>Change</Text>
-            </Pressable>
+            <LocationPickerPanel
+              gutter={gutter}
+              title={title}
+              address={address}
+              meta={meta}
+              loadingLabel={loadingLabel}
+              notice={notice}
+              canSet={canSet}
+              confirming={confirming}
+              onChange={onChangeLocation}
+              onConfirm={onSetLocation}
+            />
           </View>
 
-          {issueMessage ? (
-            <View style={styles.notice}>
-              <Text accessibilityRole="alert" style={styles.noticeText} numberOfLines={3}>
-                {issueMessage}
-              </Text>
-              {issueAction ? (
-                <Pressable accessibilityRole="button" onPress={issueAction.run} hitSlop={8}>
-                  <Text style={styles.noticeAction}>{issueAction.label}</Text>
-                </Pressable>
-              ) : null}
-            </View>
+          {searchOpen ? (
+            <LocationPickerResults
+              state={searchState}
+              results={searchOutcome.results}
+              gutter={gutter}
+              bottomInset={insets.bottom}
+              offline={offline}
+              mapAvailable={mapAvailable}
+              onSelect={selectSearchResult}
+              onRetry={() => setSearchAttempt((value) => value + 1)}
+              onManual={openManualEntry}
+              onDismiss={closeSearch}
+            />
           ) : null}
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Set Location"
-            accessibilityState={{ disabled: !canSet, busy: confirming }}
-            disabled={!canSet}
-            onPress={onSetLocation}
-            style={({ pressed }) => [styles.cta, pressed && styles.pressed, !canSet && styles.ctaDisabled]}
-            testID="set-delivery-location">
-            {confirming ? (
-              <ActivityIndicator color={colors.ink} />
-            ) : (
-              <Text style={styles.ctaLabel}>Set Location</Text>
-            )}
-          </Pressable>
         </View>
       </View>
 
@@ -734,21 +764,12 @@ export default function LocationMapScreen() {
         key={detailsNonce}
         visible={detailsOpen}
         initial={details}
-        addressText={addressText || 'Pinned location'}
-        approximate={trust !== 'confirmed'}
+        addressText={addressText || 'Selected location'}
+        approximate={addressTrustOf(preview) !== 'confirmed'}
+        mapAvailable={mapAvailable}
         busy={confirming}
         confirmLabel={addressBookPick ? 'Save details' : 'Confirm & Set Location'}
-        onConfirm={(next) => {
-          if (addressBookPick) {
-            const normalized = normalizeDeliveryDetails(next);
-            setDetails(normalized);
-            setDetailsReviewed(true);
-            setDetailsOpen(false);
-            void confirmWith(normalized);
-            return;
-          }
-          onDetailsConfirmed(next);
-        }}
+        onConfirm={onDetailsConfirmed}
         onClose={() => setDetailsOpen(false)}
       />
     </View>
@@ -758,270 +779,23 @@ export default function LocationMapScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: colors.ink,
+    backgroundColor: colors.cream,
   },
-  panel: {
+  column: {
     flex: 1,
-    backgroundColor: colors.white,
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
-    overflow: 'hidden',
-    maxWidth: homeLayout.maxWidth,
     width: '100%',
+    maxWidth: homeLayout.maxWidth,
     alignSelf: 'center',
+    backgroundColor: colors.cream,
   },
-  searchBar: {
-    marginHorizontal: 14,
-    marginTop: 12,
-    marginBottom: 8,
-    minHeight: SEARCH_HEIGHT,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.white,
-    paddingHorizontal: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  searchInput: {
+  body: {
     flex: 1,
-    minWidth: 0,
-    fontFamily: fonts.medium,
-    fontSize: 15,
-    color: colors.text,
-    paddingVertical: 10,
-  },
-  results: {
-    marginHorizontal: 14,
-    marginBottom: 8,
-    borderRadius: 12,
-    backgroundColor: colors.white,
-    borderWidth: 1,
-    borderColor: colors.border,
-    maxHeight: 220,
-    overflow: 'hidden',
-  },
-  resultsScroll: {
-    maxHeight: 210,
-  },
-  resultsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  resultsMessage: {
-    fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.textSecondary,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  resultsError: {
-    color: colors.danger,
-    fontFamily: fonts.medium,
-  },
-  resultItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-  },
-  resultCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  resultTitle: {
-    fontFamily: fonts.semibold,
-    fontSize: 14,
-    color: colors.text,
-  },
-  resultSubtitle: {
-    fontFamily: fonts.regular,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.textSecondary,
+    minHeight: 0,
   },
   mapArea: {
     flex: 1,
-    backgroundColor: colors.softBackground,
-  },
-  pinLayer: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pinGroup: {
-    alignItems: 'center',
-    height: PIN_HEIGHT + 52,
-    marginBottom: PIN_HEIGHT,
-  },
-  pinTip: {
-    maxWidth: 200,
-    backgroundColor: colors.ink,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginBottom: 6,
-  },
-  pinTipTitle: {
-    fontFamily: fonts.bold,
-    fontSize: 12,
-    lineHeight: 15,
-    color: colors.white,
-    textAlign: 'center',
-  },
-  pinTipSub: {
-    marginTop: 2,
-    fontFamily: fonts.regular,
-    fontSize: 11,
-    lineHeight: 14,
-    color: 'rgba(255,255,255,0.78)',
-    textAlign: 'center',
-  },
-  pinTipArrow: {
-    width: 10,
-    height: 10,
-    backgroundColor: colors.ink,
-    transform: [{ rotate: '45deg' }],
-    marginTop: -10,
-    marginBottom: 6,
-  },
-  pinHead: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: picker.brand,
-    borderWidth: 3,
-    borderColor: colors.white,
-  },
-  pinStem: {
-    width: 3,
-    height: 14,
-    borderRadius: 2,
-    backgroundColor: picker.brand,
-    marginTop: -1,
-  },
-  pinShadow: {
-    position: 'absolute',
-    width: 14,
-    height: 6,
-    borderRadius: 7,
-    backgroundColor: 'rgba(0,0,0,0.28)',
-  },
-  locateWrap: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 14,
-    alignItems: 'center',
-  },
-  locateBtn: {
-    minHeight: 40,
-    borderRadius: radii.pill,
-    backgroundColor: colors.white,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingHorizontal: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  locateLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 13,
-    lineHeight: 16,
-    color: picker.brandInk,
-  },
-  footer: {
-    backgroundColor: colors.white,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.borderSubtle,
-    paddingHorizontal: 14,
-    paddingTop: 12,
-    gap: 10,
-  },
-  addressRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-  },
-  addressCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  placeTitle: {
-    fontFamily: fonts.bold,
-    fontSize: 16,
-    lineHeight: 20,
-    color: colors.text,
-  },
-  placeSub: {
-    fontFamily: fonts.regular,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.textSecondary,
-  },
-  changeBtn: {
-    minHeight: 32,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  changeLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 13,
-    lineHeight: 16,
-    color: picker.brandInk,
-  },
-  notice: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderRadius: 10,
-    backgroundColor: picker.dangerBg,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-  },
-  noticeText: {
-    flex: 1,
-    fontFamily: fonts.medium,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.danger,
-  },
-  noticeAction: {
-    fontFamily: fonts.bold,
-    fontSize: 13,
-    color: picker.brandInk,
-  },
-  cta: {
-    minHeight: 50,
-    borderRadius: 12,
-    backgroundColor: colors.primary,
-    borderWidth: 1,
-    borderColor: colors.primaryDark,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  ctaDisabled: {
-    opacity: 0.45,
-  },
-  ctaLabel: {
-    fontFamily: fonts.bold,
-    fontSize: 16,
-    color: colors.ink,
-  },
-  pressed: {
-    opacity: 0.82,
+    minHeight: 0,
+    overflow: 'hidden',
+    backgroundColor: colors.cream,
   },
 });

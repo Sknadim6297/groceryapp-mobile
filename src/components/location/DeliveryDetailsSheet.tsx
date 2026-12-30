@@ -1,6 +1,5 @@
 import { useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -15,7 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { picker } from '@/components/location/pickerTheme';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { colors, fonts } from '@/constants/theme';
-import { useKeyboardOverlap } from '@/hooks/useKeyboardOverlap';
+import { KeyboardFormAvoidingView } from '@/components/ui/KeyboardFormAvoidingView';
 import {
   DELIVERY_DETAIL_LIMITS,
   hasDeliveryDetails,
@@ -31,6 +30,8 @@ type DeliveryDetailsSheetProps = {
   /** Readable address for the pinned point (geocoded or searched — never invented). */
   addressText: string;
   approximate: boolean;
+  /** When false the hint avoids map and pin instructions. */
+  mapAvailable?: boolean;
   busy?: boolean;
   confirmLabel?: string;
   onConfirm: (details: DeliveryDetails) => void;
@@ -46,14 +47,13 @@ export function DeliveryDetailsSheet({
   initial,
   addressText,
   approximate,
+  mapAvailable = true,
   busy = false,
   confirmLabel = 'Confirm & Set Location',
   onConfirm,
   onClose,
 }: DeliveryDetailsSheetProps) {
   const insets = useSafeAreaInsets();
-  const keyboardCover = useKeyboardOverlap();
-  const keyboardOverlap = Platform.OS === 'android' ? keyboardCover : 0;
   // The parent remounts this sheet (new `key`) each time it opens, so `initial` seeds fresh state.
   const [details, setDetails] = useState<DeliveryDetails>(initial);
   const buildingRef = useRef<TextInputHandle | null>(null);
@@ -69,9 +69,9 @@ export function DeliveryDetailsSheet({
   return (
     <Modal visible={visible} animationType="slide" transparent statusBarTranslucent onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close delivery details">
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.keyboard}>
+        <KeyboardFormAvoidingView style={styles.keyboard}>
           <Pressable
-            style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16) + keyboardOverlap }]}
+            style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16) }]}
             onPress={(event) => event.stopPropagation()}>
             <View style={styles.handle} />
             <View style={styles.titleRow}>
@@ -94,9 +94,11 @@ export function DeliveryDetailsSheet({
                     {addressText}
                   </Text>
                   <Text style={styles.addressNote}>
-                    {approximate
-                      ? 'Approximate address from the map. Wrong? Close this and move the pin.'
-                      : 'Address from your pin. Wrong? Close this and move the pin.'}
+                    {!mapAvailable
+                      ? `${approximate ? 'Approximate address.' : 'Selected address.'} Wrong? Close this and choose another.`
+                      : approximate
+                        ? 'Approximate address from the map. Wrong? Close this and move the pin.'
+                        : 'Address from your pin. Wrong? Close this and move the pin.'}
                   </Text>
                 </View>
               </View>
@@ -174,7 +176,7 @@ export function DeliveryDetailsSheet({
               <Text style={styles.confirmLabel}>{busy ? 'Setting…' : confirmLabel}</Text>
             </Pressable>
           </Pressable>
-        </KeyboardAvoidingView>
+        </KeyboardFormAvoidingView>
       </Pressable>
     </Modal>
   );

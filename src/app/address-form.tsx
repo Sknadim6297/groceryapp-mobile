@@ -2,7 +2,6 @@ import { Redirect, router, useIsFocused, useLocalSearchParams } from 'expo-route
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -21,7 +20,7 @@ import { colors, fonts, homeLayout } from '@/constants/theme';
 import { useAuthSession } from '@/context/AuthSessionContext';
 import { useDeliveryLocation } from '@/context/DeliveryLocationContext';
 import { useSavedAddresses } from '@/context/SavedAddressesContext';
-import { useKeyboardOverlap } from '@/hooks/useKeyboardOverlap';
+import { KeyboardFormAvoidingView } from '@/components/ui/KeyboardFormAvoidingView';
 import { canUseDevelopmentHome, isDevOtpEnabled } from '@/services/devOtp';
 import { profileRoutes } from '@/navigation/profileRoutes';
 import { locationRoutes } from '@/navigation/locationRoutes';
@@ -98,8 +97,6 @@ function AddressFormBody({
   addressCount: number;
 }) {
   const insets = useSafeAreaInsets();
-  const keyboardCover = useKeyboardOverlap();
-  const keyboardOverlap = Platform.OS === 'android' ? keyboardCover : 0;
   const { showToast } = useToast();
   const { session } = useAuthSession();
   const { saveAddress, selectAddressForDelivery } = useSavedAddresses();
@@ -232,14 +229,14 @@ function AddressFormBody({
   return (
     <View style={styles.screen}>
       <LocationFlowHeader title="Save Delivery Address" onBack={handleBack} fallbackHref={profileRoutes.addresses} />
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardFormAvoidingView>
         <ScrollView
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           contentContainerStyle={[
             styles.scroll,
             {
-              paddingBottom: Math.max(insets.bottom, 16) + 88 + keyboardOverlap,
+              paddingBottom: Math.max(insets.bottom, 16) + 88,
             },
           ]}>
           <View style={styles.column}>
@@ -401,7 +398,7 @@ function AddressFormBody({
             onPress={() => void submit()}
           />
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardFormAvoidingView>
     </View>
   );
 }

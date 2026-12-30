@@ -53,7 +53,7 @@ export function DailyEssentials({ items }: DailyEssentialsProps) {
                 })
               }
               style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
-              <CatalogImage source={item.image} style={styles.image} label={item.name} />
+              <CatalogImage source={item.image} style={styles.image} label={item.name} contentFit="contain" framed inset={6} />
               <View style={styles.footer}>
                 <Text numberOfLines={2} style={styles.label}>
                   {item.name}

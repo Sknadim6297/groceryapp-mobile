@@ -1,8 +1,8 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AccountScreenShell } from '@/components/account/AccountScreenShell';
 import { CatalogImage } from '@/components/home/CatalogImage';
@@ -10,13 +10,27 @@ import { OrderReturnRefundModal } from '@/components/orders/OrderReturnRefundMod
 import { DemoBanner } from '@/components/preview/DemoBanner';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { useToast } from '@/components/ui/AppToast';
-import { BackendStatusBanner } from '@/components/ui/BackendStatusBanner';
 import { UI_PREVIEW_MODE } from '@/constants/preview';
+import {
+  cancelReturnRequest,
+  createReturnRequest,
+  fetchEligibleOrders,
+  fetchOrderReturnItems,
+  fetchReturnDetail,
+  fetchReturnHistory,
+  fetchReturnReasons,
+  stageReturnAttachment,
+  type EligibleOrderSummary,
+  type ReturnDetail,
+  type ReturnReasonOption,
+  type ReturnSummary,
+  type ReturnableLine,
+} from '@/services/returnsApi';
 import { colors, fonts, radii, shadow, space } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions } from '@/context/CatalogContext';
 import { usePreviewSession } from '@/context/PreviewSessionContext';
 import { canReturnOrderStatus } from '@/data/orderReturnReasons';
-import { accountRoutes } from '@/navigation/accountRoutes';
+import { accountRoutes, complaintDetailsHref, complaintNewHref } from '@/navigation/accountRoutes';
 import { profileRoutes } from '@/navigation/profileRoutes';
 import type { SimulatedOrder } from '@/types/order';
 import { formatRupee } from '@/utils/cartBill';
@@ -30,30 +44,109 @@ const PREVIEW_POLICY_POINTS = [
 ] as const;
 
 const LIVE_POLICY_POINTS = [
-  'Online return requests and automated refunds await a published backend returns API.',
-  'Delivered orders and status records appear under My Orders.',
-  'No fabricated return approvals or mock bank refunds are created inside this screen.',
-  'Need assistance with an existing order? Visit Help & Support or Complaints.',
+  'Return requests apply to delivered orders within the store return window.',
+  'Upload clear product photos when the store policy requires them.',
+  'Approved refunds show status and reference when payout is processed.',
+  'You can cancel while every line is still waiting for review.',
 ] as const;
 
 const TRACK_STEPS = ['Requested', 'Under Review', 'Approved', 'Refunded'] as const;
 
+const formatIst = (iso: string) => {
+  try {
+    return new Date(iso).toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'Asia/Kolkata',
+    });
+  } catch {
+    return iso;
+  }
+};
+
 export default function ReturnsRefundsScreen() {
+  const { openReturn } = useLocalSearchParams<{ openReturn?: string }>();
   const { showToast } = useToast();
   const { orders, requestReturn } = usePreviewSession();
   const [returnOrderId, setReturnOrderId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [loadingLive, setLoadingLive] = useState(!UI_PREVIEW_MODE);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveHistory, setLiveHistory] = useState<ReturnSummary[]>([]);
+  const [liveEligible, setLiveEligible] = useState<EligibleOrderSummary[]>([]);
+  const [liveReturnLines, setLiveReturnLines] = useState<ReturnableLine[]>([]);
+  const [liveReasons, setLiveReasons] = useState<ReturnReasonOption[]>([]);
+  const [liveDetail, setLiveDetail] = useState<ReturnDetail | null>(null);
+  const [policySummary, setPolicySummary] = useState<string | null>(null);
+
+  const loadLive = useCallback(async () => {
+    if (UI_PREVIEW_MODE) return;
+    setLoadingLive(true);
+    setLiveError(null);
+    try {
+      const [history, eligibleOrders, reasons] = await Promise.all([
+        fetchReturnHistory(1),
+        fetchEligibleOrders(),
+        fetchReturnReasons(),
+      ]);
+      setLiveHistory(history.items.filter((item) => item.status !== 'cancelled'));
+      setLiveEligible(eligibleOrders);
+      setLiveReasons(reasons);
+    } catch (error) {
+      setLiveError(error instanceof Error ? error.message : 'Could not load returns.');
+    } finally {
+      setLoadingLive(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadLive();
+  }, [loadLive]);
+
+  useEffect(() => {
+    const target = typeof openReturn === 'string' ? openReturn.trim() : '';
+    if (UI_PREVIEW_MODE || !target) return;
+    void fetchReturnDetail(target)
+      .then((detail) => {
+        if (detail) setLiveDetail(detail);
+      })
+      .catch(() => undefined);
+  }, [openReturn]);
+
+  useEffect(() => {
+    if (UI_PREVIEW_MODE || !returnOrderId) {
+      setLiveReturnLines([]);
+      setPolicySummary(null);
+      return;
+    }
+    void fetchOrderReturnItems(returnOrderId)
+      .then((result) => {
+        setLiveReturnLines(result.items);
+        setPolicySummary(result.eligibility.policySummary ?? null);
+        if (!result.eligibility.eligible) {
+          showToast('error', result.eligibility.message);
+          setReturnOrderId(null);
+        }
+      })
+      .catch((error) => {
+        showToast('error', error instanceof Error ? error.message : 'Could not load order items.');
+        setReturnOrderId(null);
+      });
+  }, [returnOrderId, showToast]);
 
   const requested = useMemo(
-    () => (UI_PREVIEW_MODE ? orders.filter((order) => order.returnRequested) : []),
-    [orders],
+    () => (UI_PREVIEW_MODE ? orders.filter((order) => order.returnRequested) : liveHistory),
+    [orders, liveHistory],
   );
   const eligible = useMemo(
     () =>
       UI_PREVIEW_MODE
         ? orders.filter((order) => canReturnOrderStatus(order.status, order.returnRequested))
-        : [],
-    [orders],
+        : liveEligible,
+    [orders, liveEligible],
   );
 
   const activeReturn =
@@ -64,14 +157,7 @@ export default function ReturnsRefundsScreen() {
     <AccountScreenShell title="Returns & Refunds" fallbackHref={profileRoutes.profile}>
       {UI_PREVIEW_MODE ? (
         <DemoBanner message="Demo returns only — requests stay on this device and never trigger a bank refund." />
-      ) : (
-        <BackendStatusBanner
-          title="Returns & Refunds Integration Pending"
-          badgeLabel="Coming Soon"
-          icon="returns"
-          message="A live returns & refunds API is not published on the backend yet. Return requests and refund payouts are disabled until server support is available."
-        />
-      )}
+      ) : null}
 
       <LinearGradient
         colors={['#FFF7CC', '#FFE566', '#FACC15']}
@@ -85,7 +171,7 @@ export default function ReturnsRefundsScreen() {
         <Text style={styles.heroBody}>
           {UI_PREVIEW_MODE
             ? 'Pick products, share clear photos, and submit a refund review — all in a few taps.'
-            : 'Review your return requests, eligible delivered orders, and store refund guidelines.'}
+            : policySummary ?? 'Review your return requests, eligible delivered orders, and store refund guidelines.'}
         </Text>
         <View style={styles.heroStats}>
           <View style={styles.heroStat}>
@@ -100,6 +186,21 @@ export default function ReturnsRefundsScreen() {
         </View>
       </LinearGradient>
 
+      {!UI_PREVIEW_MODE && loadingLive ? (
+        <View style={styles.loadingCard}>
+          <ActivityIndicator color={colors.primaryInk} />
+          <Text style={styles.emptyBody}>Loading your return requests…</Text>
+        </View>
+      ) : null}
+      {!UI_PREVIEW_MODE && liveError ? (
+        <View style={styles.inlineNotice}>
+          <Text style={styles.emptyBody}>{liveError}</Text>
+          <Pressable onPress={() => void loadLive()} style={({ pressed }) => [styles.ordersBtn, pressed && styles.pressed]}>
+            <Text style={styles.ordersBtnLabel}>Retry</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Your return requests</Text>
         {requested.length === 0 ? (
@@ -111,11 +212,38 @@ export default function ReturnsRefundsScreen() {
             <Text style={styles.emptyBody}>
               {UI_PREVIEW_MODE
                 ? 'Delivered orders with product photos will appear here after you request a return.'
-                : 'Your return and refund requests will appear here once the live returns API is connected.'}
+                : 'Submitted return requests will appear here with status updates from the store.'}
             </Text>
           </View>
+        ) : UI_PREVIEW_MODE ? (
+          requested.map((order) => <ReturnRequestCard key={(order as SimulatedOrder).id} order={order as SimulatedOrder} />)
         ) : (
-          requested.map((order) => <ReturnRequestCard key={order.id} order={order} />)
+          (requested as ReturnSummary[]).map((row) => (
+            <LiveReturnRequestCard
+              key={row.returnNumber}
+              summary={row}
+              detail={liveDetail?.returnNumber === row.returnNumber ? liveDetail : null}
+              onOpen={() => {
+                void fetchReturnDetail(row.returnNumber)
+                  .then(setLiveDetail)
+                  .catch(() => showToast('error', 'Could not load return details.'));
+              }}
+              onCancel={
+                row.canCancel
+                  ? () => {
+                      void cancelReturnRequest(row.returnNumber)
+                        .then(() => {
+                          showToast('success', 'Return request cancelled.');
+                          void loadLive();
+                        })
+                        .catch((error) =>
+                          showToast('error', error instanceof Error ? error.message : 'Could not cancel.'),
+                        );
+                    }
+                  : undefined
+              }
+            />
+          ))
         )}
       </View>
 
@@ -126,7 +254,7 @@ export default function ReturnsRefundsScreen() {
             <Text style={styles.emptyBody}>
               {UI_PREVIEW_MODE
                 ? 'No delivered preview orders are eligible right now.'
-                : 'Online return eligibility requires a published backend returns API (Coming Soon).'}
+                : 'No delivered orders are eligible for a return right now. Check My Orders or your return window.'}
             </Text>
             {!UI_PREVIEW_MODE ? (
               <Pressable
@@ -138,8 +266,8 @@ export default function ReturnsRefundsScreen() {
               </Pressable>
             ) : null}
           </View>
-        ) : (
-          eligible.map((order) => (
+        ) : UI_PREVIEW_MODE ? (
+          (eligible as SimulatedOrder[]).map((order) => (
             <Pressable
               key={order.id}
               accessibilityRole="button"
@@ -154,6 +282,31 @@ export default function ReturnsRefundsScreen() {
                   {orderStatusLabel[order.status]} · {orderItemCount(order)} items · {formatRupee(order.total)}
                 </Text>
                 <Text style={styles.eligibleHint}>Photos required for refund review</Text>
+              </View>
+              <View style={styles.requestPill}>
+                <Text style={styles.requestPillLabel}>Return</Text>
+                <AppIcon name="chevron" color={colors.primaryInk} size={16} />
+              </View>
+            </Pressable>
+          ))
+        ) : (
+          (eligible as EligibleOrderSummary[]).map((order) => (
+            <Pressable
+              key={order.orderId}
+              accessibilityRole="button"
+              accessibilityLabel={`Request return for order ${order.orderId}`}
+              onPress={() => setReturnOrderId(order.orderId)}
+              style={({ pressed }) => [styles.eligibleCard, pressed && styles.pressed]}
+              testID={`returns-eligible-${order.orderId}`}>
+              <View style={styles.eligibleIcon}>
+                <AppIcon name="box" color={colors.primaryInk} size={22} />
+              </View>
+              <View style={styles.eligibleCopy}>
+                <Text style={styles.orderId}>#{order.orderId}</Text>
+                <Text style={styles.meta}>
+                  {order.returnableLineCount} returnable line{order.returnableLineCount === 1 ? '' : 's'}
+                </Text>
+                <Text style={styles.eligibleHint}>Tap to choose items and photos</Text>
               </View>
               <View style={styles.requestPill}>
                 <Text style={styles.requestPillLabel}>Return</Text>
@@ -186,7 +339,7 @@ export default function ReturnsRefundsScreen() {
         </View>
       </View>
 
-      {activeReturn ? (
+      {UI_PREVIEW_MODE && activeReturn ? (
         <OrderReturnRefundModal
           visible
           orderId={activeReturn.id}
@@ -210,12 +363,51 @@ export default function ReturnsRefundsScreen() {
           }}
         />
       ) : null}
+      {!UI_PREVIEW_MODE && returnOrderId && liveReturnLines.length > 0 ? (
+        <OrderReturnRefundModal
+          visible
+          orderId={returnOrderId}
+          items={[]}
+          returnLines={liveReturnLines}
+          reasons={liveReasons}
+          submitting={submitting}
+          onClose={() => {
+            if (!submitting) setReturnOrderId(null);
+          }}
+          onConfirm={(payload) => {
+            void (async () => {
+              setSubmitting(true);
+              try {
+                const attachmentIds: number[] = [];
+                for (const uri of payload.photoUris) {
+                  const uploaded = await stageReturnAttachment(returnOrderId, uri);
+                  if (!uploaded.ok) throw new Error(uploaded.message);
+                  attachmentIds.push(uploaded.attachmentId);
+                }
+                const detail = await createReturnRequest({
+                  orderId: returnOrderId,
+                  lines: payload.lines,
+                  reasonSlugs: payload.reasonSlugs,
+                  attachmentIds,
+                });
+                showToast('success', `Return ${detail.returnNumber} submitted.`);
+                setReturnOrderId(null);
+                void loadLive();
+              } catch (error) {
+                showToast('error', error instanceof Error ? error.message : 'Could not submit return.');
+              } finally {
+                setSubmitting(false);
+              }
+            })();
+          }}
+        />
+      ) : null}
     </AccountScreenShell>
   );
 }
 
 function ProductThumbStack({ order }: { order: SimulatedOrder }) {
-  const { findProduct } = useCatalog();
+  const { findProduct } = useCatalogActions();
   const preview = order.items.slice(0, 3);
   const extra = Math.max(0, order.items.length - preview.length);
   return (
@@ -225,7 +417,7 @@ function ProductThumbStack({ order }: { order: SimulatedOrder }) {
         return (
           <View key={`${item.id}-${index}`} style={[styles.thumb, index > 0 ? styles.thumbOverlap : null]}>
             {product ? (
-              <CatalogImage source={product.image} style={styles.thumbImage} contentFit="cover" />
+              <CatalogImage source={product.image} style={styles.thumbImage} contentFit="contain" framed inset={3} />
             ) : (
               <AppIcon name="bag" color={colors.primaryInk} size={14} />
             )}
@@ -241,8 +433,137 @@ function ProductThumbStack({ order }: { order: SimulatedOrder }) {
   );
 }
 
+function LiveReturnRequestCard({
+  summary,
+  detail,
+  onOpen,
+  onCancel,
+}: {
+  summary: ReturnSummary;
+  detail: ReturnDetail | null;
+  onOpen: () => void;
+  onCancel?: () => void;
+}) {
+  const statusLabel = summary.status.replace(/_/g, ' ');
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onOpen}
+      style={({ pressed }) => [styles.statusCard, pressed && styles.pressed]}>
+      <View style={styles.statusHead}>
+        <Text style={styles.orderId}>{summary.returnNumber}</Text>
+        <View style={styles.badge}>
+          <Text style={styles.badgeLabel}>{statusLabel}</Text>
+        </View>
+      </View>
+      <Text style={styles.meta}>
+        Order #{summary.orderId} · {summary.lineCount} line{summary.lineCount === 1 ? '' : 's'} ·{' '}
+        {formatRupee(summary.indicativeSubtotal)}
+      </Text>
+      {detail ? (
+        <View style={styles.track}>
+          {detail.pickupStatus ? (
+            <Text style={styles.progressNote}>
+              Pickup: {detail.pickupStatus.replace(/_/g, ' ')}
+              {detail.pickupScheduledAtUtc ? ` · ${formatIst(detail.pickupScheduledAtUtc)}` : ''}
+            </Text>
+          ) : null}
+          {detail.inspectionStatus ? (
+            <Text style={styles.progressNote}>Inspection: {detail.inspectionStatus.replace(/_/g, ' ')}</Text>
+          ) : null}
+          {detail.erpPostingStatus ? (
+            <Text style={styles.progressNote}>ERP: {detail.erpPostingStatus.replace(/_/g, ' ')}</Text>
+          ) : null}
+          {detail.refundStatus ? (
+            <Text style={styles.progressNote}>
+              Refund: {detail.refundStatus.replace(/_/g, ' ')}
+              {detail.refundAmountApproved != null ? ` · ${formatRupee(detail.refundAmountApproved)}` : ''}
+            </Text>
+          ) : null}
+          {(detail.refunds ?? []).map((r) => (
+            <Text key={r.refundNumber} style={styles.progressNote}>
+              {r.channel.toUpperCase()} refund {r.status.replace(/_/g, ' ')} · {formatRupee(r.amount)}
+              {r.transactionReference ? ` · ref ${r.transactionReference}` : ''}
+            </Text>
+          ))}
+          {detail.lines.map((line) => {
+            const lineStatus = (line.lineStatus ?? 'pending').replace(/_/g, ' ');
+            const qty =
+              line.lineStatus === 'approved' || line.lineStatus === 'partially_approved'
+                ? ` · approved ${line.qtyApproved ?? 0}/${line.qtyRequested}`
+                : '';
+            return (
+              <Text key={`${line.orderItemRowId}-${line.productId}`} style={styles.progressNote}>
+                {line.productName}: {lineStatus}
+                {qty}
+                {line.customerVisibleReason ? ` — ${line.customerVisibleReason}` : ''}
+              </Text>
+            );
+          })}
+          {detail.statusHistory.slice(-4).map((step) => (
+            <Text key={`${step.createdAtUtc}-${step.status}-${step.note ?? ''}`} style={styles.progressNote}>
+              {step.status.replace(/_/g, ' ')}
+              {step.note ? ` — ${step.note}` : ''} · {formatIst(step.createdAtUtc)}
+            </Text>
+          ))}
+          {(detail.supportTickets ?? []).length > 0 ? (
+            <View style={styles.helpBlock}>
+              <Text style={styles.helpTitle}>Related support</Text>
+              {detail.supportTickets!.map((ticket) => (
+                <Pressable
+                  key={ticket.ticketNumber}
+                  accessibilityRole="button"
+                  onPress={(event) => {
+                    event.stopPropagation();
+                    router.push(complaintDetailsHref(ticket.ticketNumber));
+                  }}
+                  style={({ pressed }) => [styles.helpLink, pressed && styles.pressed]}>
+                  <Text style={styles.helpLinkLabel}>
+                    {ticket.ticketNumber} · {ticket.status.replace(/_/g, ' ')}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Get help with this return"
+            onPress={(event) => {
+              event.stopPropagation();
+              router.push(
+                complaintNewHref({
+                  orderId: summary.orderId,
+                  returnNumber: summary.returnNumber,
+                  category: 'return_refund',
+                  subject: `Return ${summary.returnNumber}`,
+                }),
+              );
+            }}
+            style={({ pressed }) => [styles.viewOrder, pressed && styles.pressed]}>
+            <Text style={styles.viewOrderLabel}>Get help with this return</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <Text style={styles.progressNote}>Tap for line outcomes and progress</Text>
+      )}
+      {onCancel ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Cancel return request"
+          onPress={(event) => {
+            event.stopPropagation();
+            onCancel();
+          }}
+          style={({ pressed }) => [styles.viewOrder, pressed && styles.pressed]}>
+          <Text style={styles.viewOrderLabel}>Cancel request</Text>
+        </Pressable>
+      ) : null}
+    </Pressable>
+  );
+}
+
 function ReturnRequestCard({ order }: { order: SimulatedOrder }) {
-  const { findProduct } = useCatalog();
+  const { findProduct } = useCatalogActions();
   const returnedItems = order.items.filter((item) =>
     order.returnItemIds?.length ? order.returnItemIds.includes(item.id) : true,
   );
@@ -264,7 +585,7 @@ function ReturnRequestCard({ order }: { order: SimulatedOrder }) {
             <View key={`${order.id}-${item.id}`} style={styles.returnedRow}>
               <View style={styles.returnedThumb}>
                 {product ? (
-                  <CatalogImage source={product.image} style={styles.returnedThumbImage} contentFit="cover" />
+                  <CatalogImage source={product.image} style={styles.returnedThumbImage} contentFit="contain" framed inset={3} />
                 ) : (
                   <AppIcon name="bag" color={colors.primaryInk} size={16} />
                 )}
@@ -383,6 +704,32 @@ const styles = StyleSheet.create({
     fontFamily: fonts.bold,
     fontSize: 16,
     color: colors.text,
+  },
+  loadingCard: {
+    borderRadius: radii.lg,
+    backgroundColor: colors.white,
+    padding: space.lg,
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: space.md,
+    ...shadow.soft,
+  },
+  inlineNotice: {
+    borderRadius: radii.md,
+    backgroundColor: colors.white,
+    padding: space.md,
+    gap: 10,
+    marginBottom: space.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  eligibleIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: radii.md,
+    backgroundColor: colors.warmBackground,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   emptyCard: {
     borderRadius: radii.lg,
@@ -539,6 +886,28 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   trackLabelOn: {
+    color: colors.primaryInk,
+  },
+  helpBlock: {
+    marginTop: space.sm,
+    paddingTop: space.sm,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    gap: 6,
+  },
+  helpTitle: {
+    fontFamily: fonts.semibold,
+    fontSize: 12,
+    color: colors.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  helpLink: {
+    paddingVertical: 4,
+  },
+  helpLinkLabel: {
+    fontFamily: fonts.medium,
+    fontSize: 13,
     color: colors.primaryInk,
   },
   viewOrder: {

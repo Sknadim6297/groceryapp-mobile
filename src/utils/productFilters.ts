@@ -207,6 +207,8 @@ export type ApplyProductListingArgs = {
    * unless the customer explicitly multi-selects categories in the filter sheet.
    */
   activeShelfId?: string;
+  /** Products in the current browse scope. Keeps `shelfId` free for category filters. */
+  scopeProductIds?: ReadonlySet<string>;
 };
 
 export function applyProductListing({
@@ -217,6 +219,7 @@ export function applyProductListing({
   stockFilterSupported,
   ratingFilterSupported = true,
   activeShelfId,
+  scopeProductIds,
 }: ApplyProductListingArgs): ListedProduct[] {
   const needle = normalizeSearchNeedle(query);
   const categorySet = filters.categoryIds.length > 0 ? new Set(filters.categoryIds) : null;
@@ -230,6 +233,8 @@ export function applyProductListing({
         return false;
       }
     } else if (shelfScoped && product.shelfId !== activeShelfId) {
+      return false;
+    } else if (scopeProductIds && !scopeProductIds.has(product.id)) {
       return false;
     }
     if (!matchesSearch(product, needle)) {

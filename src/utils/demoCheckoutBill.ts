@@ -36,15 +36,16 @@ export function buildDemoCheckoutBill(lines: readonly CartLine[], discount = 0):
 
 /**
  * Live checkout bill math (preview mode OFF).
- * Never injects demo delivery fees or unverified coupon discounts.
+ * Never invents delivery fees. Coupon discount must come from server preview/quote only.
  */
-export function buildLiveCheckoutBill(lines: readonly CartLine[]): DemoCheckoutBill {
+export function buildLiveCheckoutBill(lines: readonly CartLine[], discount = 0): DemoCheckoutBill {
   const base = buildCartBill(lines);
+  const safeDiscount = Math.max(0, Math.min(discount, base.itemTotal));
   return {
     ...base,
     deliveryFee: base.deliveryPartnerFee,
-    discount: 0,
-    grandTotal: base.subtotal,
+    discount: safeDiscount,
+    grandTotal: Math.max(0, base.subtotal - safeDiscount),
   };
 }
 
@@ -55,7 +56,7 @@ export function buildCheckoutBillForMode(
   if (options.previewMode) {
     return buildDemoCheckoutBill(lines, options.discount ?? 0);
   }
-  return buildLiveCheckoutBill(lines);
+  return buildLiveCheckoutBill(lines, options.discount ?? 0);
 }
 
 /** Server-verified paid amount must be positive and match payable grandTotal within ₹1 rounding tolerance. */

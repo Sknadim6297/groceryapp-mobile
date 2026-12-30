@@ -19,7 +19,7 @@ import { AppScreenHeader } from '@/components/ui/AppScreenHeader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { PrimaryButton } from '@/components/ui/PrimaryButton';
 import { colors, fonts, homeLayout } from '@/constants/theme';
-import { useCatalog } from '@/context/CatalogContext';
+import { useCatalogActions } from '@/context/CatalogContext';
 import { useRecentlyViewed } from '@/context/RecentlyViewedContext';
 import { resolveRecentlyViewedProducts } from '@/data/resolveRecentlyViewedProducts';
 import { contentColumnWidth } from '@/utils/contentWidth';
@@ -31,7 +31,7 @@ const HISTORY_LIMIT = 20;
 export default function RecentlyViewedScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const { findProduct } = useCatalog();
+  const { findProduct } = useCatalogActions();
   const { hydrated, ids } = useRecentlyViewed();
   const columns = productColumns(width, 2, PAGE_PAD, CARD_GAP);
   const cardWidth = productCardWidth(width, columns, PAGE_PAD, CARD_GAP);
